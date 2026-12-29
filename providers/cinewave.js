@@ -4,7 +4,7 @@ const provider = {"name":"CineWave","tv":false,"click":false};
 const site = 'https://watch.cinewave.qzz.io';
 
 async function locate({id}) {
-    const page = await render('/details/movie/' + id, {waitForSelector:'a[href^="/play/"]',timeoutMs:5200});
+    const page = await render('/details/movie/' + id, {waitForSelector:'a[href^="/play/"]',timeoutMs:6700});
     if (!page) return null;
     // Use only the movie's own play link. Related cards can point to different titles.
     const links = /<a\b[^>]*\bhref="(\/play\/[a-zA-Z0-9%_+=.-]+)"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -23,7 +23,7 @@ function isMediaLink(url, pattern) {
   const parts = /^https:\/\/((?:[a-z0-9-]+\.)+[a-z]{2,63})(\/[^?#]*)(?:[?#].*)?$/i.exec(url);
   if (!parts || /(?:^|\.)(?:local|internal|localhost|lan|home|arpa|localdomain)$/i.test(parts[1])) return false;
   if (/(?:^|[./_-])(?:ads?|advert|adserver|doubleclick|trailer|teaser|promo|preview|samples?|preroll|adult|xxx|18\+|youtube|googlevideo)(?:[./_-]|$)/i.test(parts[1]+parts[2])) return false;
-  return pattern.test(parts[2]);
+  return !pattern || pattern.test(parts[2]);
 }
 
 async function render(path, options) {
@@ -34,7 +34,7 @@ async function render(path, options) {
   }, options));
   if (!page || page.error) return null;
   const current = page.finalUrl || target;
-  const key = u => u.split(/[?#]/)[0].replace(/\/$/,'');
+  const key = u => u.split('?')[0].replace(/\/$/,'');
   if (key(current) !== key(target)) return null;
   // Some sites keep episodes on the same path and use just a query for selection.
   const requested = target.match(/[?&](?:s|season|e|episode)=\d+/g) || [];
@@ -76,15 +76,41 @@ function captions(page, media) {
   return subs;
 }
 
-async function probe(item, title, subtitles) {
+function mediaFormat(item) {
+  if (!item || item.isSubtitles || !isMediaLink(item.url)) return null;
+  const path = item.url.split(/[?#]/)[0];
+  const ext = path.match(videoPath);
+  if (ext) return ext[1].toLowerCase();
+  if (/\.(?:ts|m4s|vtt|srt|ass|aac|mp3|html?|js|css|webp|png|jpg)$/i.test(path)) return null;
+  const mime = String(item.mimeType || '').split(';')[0].trim().toLowerCase();
+  if (/^(?:application|audio)\/(?:x-|vnd\.apple\.)?mpegurl$/.test(mime)) return 'm3u8';
+  if (mime === 'application/dash+xml') return 'mpd';
+  if (mime === 'video/mp4') return 'mp4';
+  if (mime === 'video/webm') return 'webm';
+  if (mime === 'video/x-matroska') return 'mkv';
+  return null;
+}
+
+function validFile(res, partial) {
+  const mime = (res.headers.get('content-type') || '').split(';')[0].trim();
+  if (!/^(?:video\/(?:mp4|webm|x-matroska)|application\/mp4)$/i.test(mime)) return false;
+  if (partial) {
+    const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(res.headers.get('content-range') || '');
+    return res.status === 206 && range && Number(range[1]) === 2047 && Number(range[2]) >= 1048576;
+  }
+  const size = res.headers.get('content-length');
+  return res.status === 200 && (!size || Number(size) >= 1048576);
+}
+
+async function probe(item, ext, title, subtitles) {
   try {
     const url = item.url, headers = safeHeaders(item.headers);
-    const path = url.split(/[?#]/)[0], ext = path.match(videoPath)[1].toLowerCase();
+    const path = url.split(/[?#]/)[0];
     const playlist = ext === 'm3u8' || ext === 'mpd';
-    const res = await fetch(url, {method:playlist ? 'GET':'HEAD', redirect:'manual', headers});
-    if (!res.ok || res.status === 204 || (res.url && res.url !== url)) return null;
-    const mime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    let res = await fetch(url, {method:playlist ? 'GET':'HEAD', redirect:'manual', headers});
+    if (res.url && res.url !== url) return null;
     if (playlist) {
+      if (!res.ok || res.status !== 200) return null;
       const text = (await res.text()).trim();
       if (ext === 'm3u8') {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
@@ -92,13 +118,14 @@ async function probe(item, title, subtitles) {
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
       } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
                  /<ContentProtection\b/i.test(text)) return null;
-    } else {
-      if (!/^(?:video\/(?:mp4|webm|x-matroska)|application\/(?:octet-stream|mp4))$/.test(mime)) return null;
-      const size = res.headers.get('content-length');
-      if (size && Number(size) < 1024 * 1024) return null;
-    }
+    } else if (res.status === 405 || res.status === 501) {
+      // Some CDNs support GET only. Keep the range on the probe, never on the player.
+      const partial = Object.assign({}, headers, {Range:'bytes=0-2047'});
+      res = await fetch(url, {method:'GET',redirect:'manual',headers:partial});
+      if (!res.ok || (res.url && res.url !== url) || !validFile(res,true)) return null;
+    } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
-    return {url, name:provider.name, server:provider.name, title:title || provider.name,
+    return {url, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
       quality:height ? height[1] + 'p' : 'Auto', headers, subtitles};
   } catch (_) { return null; }
 }
@@ -117,7 +144,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const path = await locate({id,tv,s,e,title,year});
     if (!path) return [];
     const page = await render(path, {
-      timeoutMs:8500, extraDelayAfterLoadMs:4700, autoClickPlaySelectors:provider.click,
+      timeoutMs:9800, extraDelayAfterLoadMs:6000, autoClickPlaySelectors:provider.click,
       stopOnFirstMediaMatch:true,
       urlSniffRegex:'\\.(?:m3u8|mpd|mp4|mkv|webm)(?:[?#]|$)'
     });
@@ -125,9 +152,10 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const media = (page.sniffedMedia || []).concat((page.sniffedUrls || []).map(url => ({url})));
     const subtitles = captions(page,media), seen = new Set(), pending = [];
     for (const item of media) {
-      if (!item || item.isSubtitles || seen.has(item.url) || !isMediaLink(item.url,videoPath)) continue;
+      const ext = mediaFormat(item);
+      if (!ext || seen.has(item.url)) continue;
       seen.add(item.url);
-      pending.push(probe(item,title,subtitles));
+      pending.push(probe(item,ext,title,subtitles));
       if (pending.length === 3) break;
     }
     return (await Promise.all(pending)).filter(Boolean);

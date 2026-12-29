@@ -7,7 +7,7 @@ const {scrapers} = JSON.parse(readFileSync('manifest.json'));
 const paths = {
   waves:['www.1waves.gd/movies/42-red-kite?streaming=true','/tv/42-red-kite?streaming=true&season=2&episode=9'],
   aether:['aether.st/media/tmdb-movie-42'],
-  sweetfox:['sweetfox.st/watch/movie/42','/watch/tv/42/2/9'],
+  sweetfox:['sweetfox.st/#watch/movie/42?s=1&e=1','/#watch/tv/42?s=2&e=9'],
   reels:['7reels.cc/movie/42/watch','/tv/42/watch?s=2&e=9'],
   apexmovies:['apexmovies.net/red-kite/'],
   bingeflix:['bingeflix.tv/movie/42','/tv/42?season=2&episode=9'],
@@ -40,6 +40,7 @@ async function run(id,args=movie,options={}) {
     fetch:async (url,init) => {
       if (url.startsWith('https://apexmovies.net/?s=')) return {ok:true,text:async()=>options.cards ?? cards};
       requests.push([url,init]);
+      if (options.probe) return options.probe(init);
       if (options.fail) throw Error('offline');
       return {ok:true,status:200,headers:{get:()=>null},text:async()=>stream,...options.reply};
     }
@@ -114,5 +115,38 @@ test('direct files use HEAD and playlists use GET',async()=>{
     assert.equal(requests[0][1].method,ext==='mpd'?'GET':'HEAD');
     assert.equal(result[0].quality,'1080p');
     assert.equal((await run('waves',movie,{page})).result.length,0);
+  }
+});
+test('typed extensionless links are checked and labelled for native playback',async()=>{
+  const url='https://cdn.example.org/hls/playlist?id=123';
+  const page={sniffedMedia:[{url,mimeType:'application/vnd.apple.mpegurl; charset=utf-8'}],sniffedUrls:[url]};
+  const {result,requests}=await run('aether',movie,{page});
+  assert.equal(result[0].format,'m3u8');
+  assert.equal(requests.length,1);
+  const bad={sniffedMedia:[{url,mimeType:'text/html'},{url:url.replace('playlist','chunk.ts'),mimeType:'video/mp4'}],sniffedUrls:[]};
+  assert.equal((await run('aether',movie,{page:bad})).requests.length,0);
+});
+
+test('only method rejections retry with a bounded byte range and it never enters the player headers',async()=>{
+  const page={sniffedMedia:[],sniffedUrls:['https://cdn.example.org/video.mp4']};
+  const probe=init=>init.method==='HEAD'?{ok:false,status:405}:{
+    ok:true,status:206,headers:{get:k=>k==='content-type'?'video/mp4':'bytes 0-2047/2032560'}
+  };
+  const {requests,result}=await run('reels',movie,{page,probe});
+  assert.equal(requests.length,2);
+  assert.equal(requests[1][1].headers.Range,'bytes=0-2047');
+  assert.equal(result[0].headers.Range,undefined);
+  for (const status of [401,403,429,503]) {
+    const failed=await run('reels',movie,{page,probe:()=>({ok:false,status})});
+    assert.equal(failed.requests.length,1);
+    assert.equal(failed.result.length,0);
+  }
+  const ignored=await run('reels',movie,{page,probe:init=>({...probe(init),status:init.method==='GET'?200:405})});
+  assert.equal(ignored.result.length,0);
+});
+
+test('SweetFox rejects the home feed or another title after a redirect',async()=>{
+  for(const finalUrl of ['https://sweetfox.st/','https://sweetfox.st/#watch/movie/87?s=1&e=1']) {
+    assert.equal((await run('sweetfox',movie,{page:{finalUrl}})).result.length,0);
   }
 });

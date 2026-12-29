@@ -14,7 +14,8 @@ const routes = [
     return '/media/tmdb-movie-' + id;
   }],
   ['sweetfox','SweetFox','sweetfox.st',true, function locate({id,tv,s,e}) {
-    return tv ? '/watch/tv/' + id + '/' + s + '/' + e : '/watch/movie/' + id;
+    // The share page serves metadata, but the player is a client-side route.
+    return '/#watch/' + (tv ? 'tv/' : 'movie/') + id + '?s=' + (tv ? s : 1) + '&e=' + (tv ? e : 1);
   }],
   ['reels','7Reels','7reels.cc',true, function locate({id,tv,s,e}) {
     return tv ? '/tv/' + id + '/watch?s=' + s + '&e=' + e : '/movie/' + id + '/watch';
@@ -34,7 +35,7 @@ const routes = [
     return tv ? '/watch/tv/' + id + '/' + s + '/' + e : '/watch/movie/' + id;
   }],
   ['cinewave','CineWave','watch.cinewave.qzz.io',false, async function locate({id}) {
-    const page = await render('/details/movie/' + id, {waitForSelector:'a[href^="/play/"]',timeoutMs:5200});
+    const page = await render('/details/movie/' + id, {waitForSelector:'a[href^="/play/"]',timeoutMs:6700});
     if (!page) return null;
     // Use only the movie's own play link. Related cards can point to different titles.
     const links = /<a\b[^>]*\bhref="(\/play\/[a-zA-Z0-9%_+=.-]+)"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -47,7 +48,7 @@ const routes = [
   ['koddo','Koddo','koddo.to',false, async function locate({title,year}) {
     if (!title || !year) return null;
     // A plain HTTP request gets the trending list before the search has run.
-    const page = await render('/en/search?q=' + encodeURIComponent(title), {waitForText:title, timeoutMs:5700});
+    const page = await render('/en/search?q=' + encodeURIComponent(title), {waitForText:title, timeoutMs:6800});
     if (!page) return null;
     return cardPath(page.html,title,year,
       /<a\b[^>]*\bhref="(\/en\/watch-movie\/[a-z0-9_-]+)"[^>]*>([\s\S]*?)<\/a>/gi,
@@ -57,7 +58,7 @@ const routes = [
     return tv ? '/watch/tv/' + id + '/' + s + '/' + e : '/watch/movie/' + id;
   }]
 ];
-const version = '0.1.0';
+const version = '0.1.1';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [

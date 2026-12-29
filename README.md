@@ -23,7 +23,21 @@ Each provider uses the host's background browser to load the selected page. The 
 
 ## Test status
 
-The manifest and scripts passed local Yggdrasil core validation. QuickJS checks used the app's bridge code with simulated browser responses and a local test video. Live, end-to-end Android playback is unverified for all ten sites. Catalog access alone does not confirm playback. A login, a challenge, a site change or an unsupported media response can leave results empty.
+The manifest and scripts passed local Yggdrasil core validation. QuickJS checks used the app's bridge code with simulated browser responses and a local test video. The browser tests used isolated Chromium with QuickJS on a desktop. None of the ten sites yielded a verified native stream during this run. Android playback remains unverified. A page opening or a correct title match does not establish playback.
+
+| Provider | Observed during live checks |
+| --- | --- |
+| SweetFox, Koddo, LatestMovies | The players encountered verification screens. |
+| CineJoy, CineWave | Site resources returned 503 or the embedded player returned 403. |
+| 1Waves | A timeout or a redirect away from the movie page. |
+| ApexMovies, BingeFlix, 7Reels | Loaded player frames but no usable media response. |
+| Aether | The player appeared without a verified stream before timeout. |
+
+These tests blocked downloads, non-read requests and some third-party resources. Results may differ on a phone. Never treat a failed test as confirmation that a site is permanently down.
+
+### Version 0.1.1
+
+SweetFox now uses its in-app player route. The adapters check the episode query after redirects, accept typed media without a file extension, validate playlists, and retry a rejected HEAD method with a small byte-range request. Authentication failures and rate limits do not trigger that retry. [TJ-Plugins](https://github.com/TanveerForge/TJ-Plugins) inspired the link validation approach. This repository targets QuickJS and does not require SkyStream.
 
 ## Development
 
