@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+
+const {scrapers} = JSON.parse(readFileSync('manifest.json'));
+const paths = {
+  waves:['www.1waves.gd/movies/42-red-kite?streaming=true','/tv/42-red-kite?streaming=true&season=2&episode=9'],
+  aether:['aether.st/media/tmdb-movie-42'],
+  sweetfox:['sweetfox.st/watch/movie/42','/watch/tv/42/2/9'],
+  reels:['7reels.cc/movie/42/watch','/tv/42/watch?s=2&e=9'],
+  apexmovies:['apexmovies.net/red-kite/'],
+  bingeflix:['bingeflix.tv/movie/42','/tv/42?season=2&episode=9'],
+  cinejoy:['cinejoy.pk/watch/movie/42','/watch/tv/42/2/9'],
+  cinewave:['watch.cinewave.qzz.io/play/example'],
+  koddo:['koddo.to/en/watch-movie/42abc'],
+  latestmovies:['latestmovies.net/watch/movie/42','/watch/tv/42/2/9']
+};
+const movie = [42,'movie',null,null,{title:'Red Kite',year:2024}];
+const show = [42,'tv',2,9,movie[4]];
+const master = 'https://media.example.org/hls/master.m3u8?exp=123';
+const stream = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nindex.m3u8';
+const caption = {url:'https://cdn.example.org/en.vtt',lang:'en'};
+const headers = {Cookie:'private', 'User-Agent':'test', Referer:'https://player.example.org/secret?id=4', Authorization:'private'};
+const cards = '<div class="poster"><a href="https://apexmovies.net/red-kite/"><span class="poster-title">Red Kite</span><span class="poster-year">2024</span></a></div>';
+const row = '<a href="/en/watch-movie/42abc"><span class="searchRowName">Red Kite</span><span class="searchRowYear">2024</span></a>';
+const play = '<a href="/play/other">Trailer</a><a href="/play/example"><svg></svg> PLAY NOW </a>';
+
+async function run(id,args=movie,options={}) {
+  const requests=[], visits=[];
+  const context = {
+    module:{exports:{}},
+    Browser: {async resolve(params) {
+      visits.push(params.url);
+      if (params.url.includes('/details/')) return {html:options.play ?? play};
+      if (params.url.includes('/en/search')) return {html:options.row ?? row};
+      return {finalUrl:params.url, sniffedMedia:[{url:master,headers}],
+        sniffedUrls:[master,caption.url],sniffedSubtitles:[caption], ...options.page};
+    }},
+    fetch:async (url,init) => {
+      if (url.startsWith('https://apexmovies.net/?s=')) return {ok:true,text:async()=>options.cards ?? cards};
+      requests.push([url,init]);
+      if (options.fail) throw Error('offline');
+      return {ok:true,status:200,headers:{get:()=>null},text:async()=>stream,...options.reply};
+    }
+  };
+  const file = scrapers.find(s=>s.id===id).filename;
+  vm.runInNewContext(readFileSync(file,'utf8'),context);
+  const result=await context.module.exports.getStreams(...args);
+  return {result:JSON.parse(JSON.stringify(result)),requests,visits};
+}
+
+test('one importable module per selected site, all opt-in',()=>{
+  assert.deepEqual(scrapers.map(s=>s.id).sort(),Object.keys(paths).sort());
+  assert.ok(scrapers.every(s=>s.enabled===false && s.filename === 'providers/'+s.id+'.js'));
+});
+for (const {id,name,supportedTypes} of scrapers) {
+  test(name+' routes the chosen movie and returns a checked playlist once',async()=>{
+    const {result,visits,requests}=await run(id);
+    assert.equal(visits.at(-1),'https://'+paths[id][0]);
+    assert.equal(requests.length,1);
+    assert.equal(requests[0][1].redirect,'manual');
+    assert.equal(result.length,1);
+    assert.equal(result[0].url,master);
+    assert.equal(result[0].server,name);
+    assert.deepEqual(result[0].headers,{'User-Agent':'test',Referer:'https://player.example.org/'});
+    assert.equal(result[0].subtitles.length,1);
+    assert.equal(result[0].subtitles[0].language,'en');
+  });
+  test(name+' handles supported types and rejects missing episode numbers',async()=>{
+    const {result,visits}=await run(id,show);
+    assert.equal(supportedTypes.includes('tv'),!!paths[id][1]);
+    if (paths[id][1]) {
+      assert.equal(visits.at(-1),'https://'+paths[id][0].split('/')[0]+paths[id][1]);
+      assert.equal(result.length,1);
+    } else assert.equal(visits.length,0);
+    for (const args of [[42,'tv',1],['tt42','movie'],[42,'movie',null,null,{adult:true}]]) {
+      assert.equal((await run(id,args)).visits.length,0);
+    }
+  });
+  test(name+' rejects empty results, challenge pages and HTML',async()=>{
+    for (const options of [
+      {page:{sniffedMedia:[],sniffedUrls:[]}}, {page:{html:'<title>Just a moment...</title>'}},
+      {reply:{text:async()=>'<html>player</html>'}}, {page:{finalUrl:'https://ads.example.org/'}},
+      {reply:{ok:false,status:403}}, {fail:true}
+    ]) assert.equal((await run(id,movie,options)).result.length,0);
+  });
+}
+test('strict title and year matching and same site links',async()=>{
+  for (const [id,key,html] of [['koddo','row',row],['apexmovies','cards',cards]]) {
+    for (const value of [html.replace('2024','2012'),html.replace('Red Kite','Other'),
+      html.replace('href="','href="https://elsewhere.example/'),html+html.replace('kite/','other/').replace('42abc','42xyz')]) {
+      assert.equal((await run(id,movie,{[key]:value})).result.length,0);
+    }
+  }
+  assert.equal((await run('cinewave',movie,{play:'<a href="/play/other">Trailer</a>'})).result.length,0);
+});
+test('reject episode redirects, private hosts, unrelated traffic and protection screens',async()=>{
+  assert.equal((await run('reels',show,{page:{finalUrl:'https://7reels.cc/tv/42/watch?s=1&e=1'}})).result.length,0);
+  const urls=['http://media.example.org/a.mp4','https://localhost/a.mp4','https://127.0.0.1/a.mp4',
+    'https://a.example.org@bad.example/a.mp4','https://bad.example/trailer.mp4','https://cdn.example/preview/index.m3u8',
+    'https://cdn.example/ads/movie.mp4','https://cdn.example/player','https://cdn.example/file.mp4\n'];
+  const {requests}=await run('waves',movie,{page:{sniffedMedia:[],sniffedUrls:urls}});
+  assert.equal(requests.length,0);
+  for (const body of ['#EXTM3U\n#EXTINF:3', '#EXTM3U\n#EXT-X-KEY:KEYFORMAT="drm"\n#EXTINF:3\nx.ts']) {
+    assert.equal((await run('waves',movie,{reply:{text:async()=>body}})).result.length,0);
+  }
+});
+test('direct files use HEAD and playlists use GET',async()=>{
+  for (const ext of ['mkv','webm','mp4','mpd']) {
+    const page={sniffedMedia:[],sniffedUrls:['https://cdn.example.org/video-1080p.'+ext]};
+    const reply={headers:{get:k=>k==='content-type'?'video/mp4':'35000000'},text:async()=>'<MPD><AdaptationSet/></MPD>'};
+    const {requests,result}=await run('waves',movie,{page,reply});
+    assert.equal(requests[0][1].method,ext==='mpd'?'GET':'HEAD');
+    assert.equal(result[0].quality,'1080p');
+    assert.equal((await run('waves',movie,{page})).result.length,0);
+  }
+});
