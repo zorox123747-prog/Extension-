@@ -4,6 +4,23 @@ const provider = {"name":"LatestMovies","tv":true,"byTitle":false,"click":false}
 const site = 'https://latestmovies.net';
 
 
+// This endpoint normally supplies the complete player document. Reading the
+// public list directly keeps it out of Android's single WebView queue.
+async function loadFluxPage(path) {
+  if (!/^\/embed\/flux\?id=\d+&type=(?:movie|tv&s=\d+&e=\d+)$/.test(path)) return null;
+  const url = site + path;
+  const response = await fetch(url,{method:'GET',redirect:'manual'});
+  if (!response.ok || response.status !== 200 || response.url !== url) return null;
+  const html = await response.text();
+  if (typeof html !== 'string' || !html || html.length > 1024000 ||
+      /<title[^>]*>\s*(?:Just a moment|Access denied|Attention Required|Sign in|Not found|404\b|50[0234]\b)/i.test(html)) return null;
+  if (/\bconst\s+STREAMS\s*=/.test(html)) return {html,finalUrl:url};
+  // A normal app shell may render its player later. Do not re-request
+  // rejected documents, redirects, empty lists, or failed playlists.
+  if (!/<(?:html|body)[\s>]/i.test(html) || typeof Browser === 'undefined') return null;
+  return render(path,{timeoutMs:8500,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
+}
+
 // Only parse the public Juniper rows in LatestMovies' own movie/episode
 // document. Never evaluate the scripts or request another provider's server.
 function fluxSources(page) {
@@ -339,7 +356,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     args = args || {};
     const tv = mediaType === 'tv' || mediaType === 'series';
     if ((!tv && mediaType !== 'movie') || (tv && !provider.tv) || args.adult || args.isAdult) return [];
-    if (typeof Browser === 'undefined' || typeof Browser.resolve !== 'function') return [];
+    if (typeof loadFluxPage !== 'function' && (typeof Browser === 'undefined' || typeof Browser.resolve !== 'function')) return [];
     const s = String(season), e = String(episode);
     if (tv && (!/^[1-9]\d{0,3}$/.test(s) || !/^[1-9]\d{0,5}$/.test(e))) return [];
     let id = String(tmdbId || args.tmdbId || args.id || args.imdbId || '').trim().replace(/^(?:tmdb|imdb)[:\/]/i,'');
@@ -377,11 +394,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const path = await locate({id,tv,s,e,title,year,originalTitle});
     if (!path) return [];
     const direct = typeof fluxSources === 'function';
-    const page = await render(path, direct ? {
-      // The source list is present at page load. No playback clicks or
-      // fixed post-load wait, and no racing the site's player switcher.
-      timeoutMs:14000, stopOnFirstMediaMatch:false, extraDelayAfterLoadMs:0
-    } : {
+    const page = direct ? await loadFluxPage(path) : await render(path, {
       timeoutMs:9800, extraDelayAfterLoadMs:6000, autoClickPlaySelectors:provider.click,
       evaluateJsAfterLoad:'(' + activePlayer.toString() + ')()',
       // 1Waves preloads a screen-sharing demo before its player has initialized.

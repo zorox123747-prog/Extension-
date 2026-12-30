@@ -60,12 +60,18 @@ async function run(id,args=movie,options={}) {
         text:async()=>'<title>Red Kite (2024) — The Movie Database (TMDB)</title>'
       };
       if (url.startsWith('https://apexmovies.net/?s=')) return {ok:true,text:async()=>options.cards ?? cards};
+      if (url.startsWith('https://latestmovies.net/embed/flux?')) {
+        if (options.document) return options.document(url,init);
+        // Exercise the dynamic page fallback for the common browser fixtures.
+        return {ok:true,status:200,url,text:async()=>'<html><body></body></html>'};
+      }
       requests.push([url,init]);
       if (options.probe) return options.probe(init,url);
       if (options.fail) throw Error('offline');
       return {ok:true,status:200,headers:{get:()=>null},text:async()=>stream,...options.reply};
     }
   };
+  if (options.noBrowser) delete context.Browser;
   const file = scrapers.find(s=>s.id===id).filename;
   vm.runInNewContext(readFileSync(file,'utf8'),context);
   const result=await context.module.exports.getStreams(...args);
@@ -448,4 +454,39 @@ test('SweetFox, 7Reels and BingeFlix preserve episode identity when query names 
 test('Aether verification and CineJoy service failures never yield stray media',async()=>{
   assert.deepEqual((await run('aether',movie,{page:{jsResult:'verification-required'}})).requests,[]);
   assert.deepEqual((await run('cinejoy',movie,{page:{html:'<title>503 Service Unavailable</title>'}})).requests,[]);
+});
+
+test('LatestMovies gets a static listing and verifies media without a WebView', async()=>{
+  for (const args of [movie,show]) {
+    const docs=[];
+    const document=async(url,init)=>{
+      docs.push([url,init.method,init.redirect]);
+      return {ok:true,status:200,url,text:async()=>fluxPage().html};
+    };
+    const {result,requests,visits}=await run('latestmovies',args,{
+      document,noBrowser:true,reply:{text:async()=>mediaPlaylist}
+    });
+    assert.deepEqual(docs,[['https://latestmovies.net/embed/flux?id=42&type='+(args===movie?'movie':'tv&s=2&e=9'),'GET','manual']]);
+    assert.deepEqual(visits,[]);
+    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+    assert.deepEqual(result.map(row=>[row.url,row.quality]),[[fluxUrl,'720p']]);
+  }
+});
+test('LatestMovies does not fall back after denial, changed identities or an empty declaration',async()=>{
+  for (const override of [
+    ...[301,401,403,429,503].map(status=>({status,ok:false})),
+    {url:'https://latestmovies.net/embed/flux?id=43&type=movie'},
+    {text:async()=>'<html><title>Just a moment...</title></html>'},
+    {text:async()=>'<html>'+fluxPage([]).html+'</html>'}
+  ]) {
+    const document=async url=>({ok:true,status:200,url,text:async()=>fluxPage().html,...override});
+    const {requests,visits,result}=await run('latestmovies',movie,{document});
+    assert.deepEqual([requests,visits,result],[[],[],[]]);
+  }
+});
+test('LatestMovies stops if a declared video is blocked',async()=>{
+  const document=async url=>({ok:true,status:200,url,text:async()=>fluxPage().html});
+  const {requests,visits,result}=await run('latestmovies',movie,{document,reply:{ok:false,status:403}});
+  assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+  assert.deepEqual([visits,result],[[],[]]);
 });

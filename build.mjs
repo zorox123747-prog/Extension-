@@ -66,7 +66,7 @@ const routes = [
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }]
 ];
-const version = '0.2.4';
+const version = '0.2.5';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [
@@ -84,7 +84,8 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   return {id, name, version, filename, enabled:false, hasSettings:false,
     supportedTypes:tv ? ['movie','tv'] : ['movie'],
     description:'Switch on to test · ' + host + ' · ' + (tv?'Movies and TV episodes':'Movies') +
-      '. Uses the app’s background browser. Playback unverified.'};
+      (id==='latestmovies' ? '. Reads the player document directly. Playback unverified.' :
+      '. Uses the app’s background browser. Playback unverified.')};
 });
 writeFileSync('manifest.json',JSON.stringify({
   name:'Yggdrasil · Experimental providers', author:'0kaarun', version, scrapers

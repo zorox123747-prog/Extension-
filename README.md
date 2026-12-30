@@ -19,11 +19,15 @@ https://raw.githubusercontent.com/zorox123747-prog/Extension-/main/manifest.json
 | Movies and TV episodes | 1Waves, SweetFox, 7Reels, BingeFlix, CineJoy, LatestMovies |
 | Movies | Aether, ApexMovies, CineWave, Koddo |
 
-Each provider uses the host's background browser to load the selected page. The app handles playback. Sites receive ordinary web requests including your IP address. The scripts do not forward cookie or authorization headers to the native player. Only use content you are authorized to access.
+Most providers use Android’s background browser to load the selected page. The app handles playback. Sites receive ordinary web requests including your IP address. The scripts do not forward cookie or authorization headers to the native player. Only use content you are authorized to access.
 
 ## Checking a source
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
+
+### Version 0.2.5
+
+LatestMovies reads the public movie or episode document directly when it includes a player list. This avoids waiting behind other browser-based lookups. A normal page that needs JavaScript can still use the background browser. Redirects, denied requests and empty lists stop the lookup. Video access still depends on the provider.
 
 ### Version 0.2.4
 

@@ -1,3 +1,20 @@
+// This endpoint normally supplies the complete player document. Reading the
+// public list directly keeps it out of Android's single WebView queue.
+async function loadFluxPage(path) {
+  if (!/^\/embed\/flux\?id=\d+&type=(?:movie|tv&s=\d+&e=\d+)$/.test(path)) return null;
+  const url = site + path;
+  const response = await fetch(url,{method:'GET',redirect:'manual'});
+  if (!response.ok || response.status !== 200 || response.url !== url) return null;
+  const html = await response.text();
+  if (typeof html !== 'string' || !html || html.length > 1024000 ||
+      /<title[^>]*>\s*(?:Just a moment|Access denied|Attention Required|Sign in|Not found|404\b|50[0234]\b)/i.test(html)) return null;
+  if (/\bconst\s+STREAMS\s*=/.test(html)) return {html,finalUrl:url};
+  // A normal app shell may render its player later. Do not re-request
+  // rejected documents, redirects, empty lists, or failed playlists.
+  if (!/<(?:html|body)[\s>]/i.test(html) || typeof Browser === 'undefined') return null;
+  return render(path,{timeoutMs:8500,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
+}
+
 // Only parse the public Juniper rows in LatestMovies' own movie/episode
 // document. Never evaluate the scripts or request another provider's server.
 function fluxSources(page) {

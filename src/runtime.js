@@ -255,7 +255,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     args = args || {};
     const tv = mediaType === 'tv' || mediaType === 'series';
     if ((!tv && mediaType !== 'movie') || (tv && !provider.tv) || args.adult || args.isAdult) return [];
-    if (typeof Browser === 'undefined' || typeof Browser.resolve !== 'function') return [];
+    if (typeof loadFluxPage !== 'function' && (typeof Browser === 'undefined' || typeof Browser.resolve !== 'function')) return [];
     const s = String(season), e = String(episode);
     if (tv && (!/^[1-9]\d{0,3}$/.test(s) || !/^[1-9]\d{0,5}$/.test(e))) return [];
     let id = String(tmdbId || args.tmdbId || args.id || args.imdbId || '').trim().replace(/^(?:tmdb|imdb)[:\/]/i,'');
@@ -293,11 +293,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const path = await locate({id,tv,s,e,title,year,originalTitle});
     if (!path) return [];
     const direct = typeof fluxSources === 'function';
-    const page = await render(path, direct ? {
-      // The source list is present at page load. No playback clicks or
-      // fixed post-load wait, and no racing the site's player switcher.
-      timeoutMs:14000, stopOnFirstMediaMatch:false, extraDelayAfterLoadMs:0
-    } : {
+    const page = direct ? await loadFluxPage(path) : await render(path, {
       timeoutMs:9800, extraDelayAfterLoadMs:6000, autoClickPlaySelectors:provider.click,
       evaluateJsAfterLoad:'(' + activePlayer.toString() + ')()',
       // 1Waves preloads a screen-sharing demo before its player has initialized.
