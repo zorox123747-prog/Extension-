@@ -77,6 +77,11 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
     description:'Switch on to test · ' + host + ' · ' + (tv?'Movies and TV episodes':'Movies') +
       '. Uses the app’s background browser. Playback unverified.'};
 });
+scrapers.unshift({
+  id:'commons', name:'Wikimedia Commons', version:'1.0.0', filename:'providers/commons.js',
+  enabled:true, hasSettings:false, supportedTypes:['movie'],
+  description:'Direct public-domain films matched by movie ID. Uses Wikidata and Wikimedia Commons.'
+});
 writeFileSync('manifest.json',JSON.stringify({
-  name:'Yggdrasil · Experimental providers', author:'0kaarun', version, scrapers
+  name:'Yggdrasil · Experimental providers', author:'0kaarun', version:'0.2.0', scrapers
 },null,2)+'\n');
