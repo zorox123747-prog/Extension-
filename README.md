@@ -25,6 +25,14 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.2.7
+
+LatestMovies now tests the start of the first same-host video segment, plus the initialization file when present. It requests up to 1 KiB per file. Servers can ignore the range request. The plugin skips probes of separate CDNs and shared byte-range files. Denied access or rate limits stop new probes on that host.
+
+When a playlist opens but the first chunk is missing or stalls, the plugin tries another available quality. If **Juniper Fixed** appears, it opens a checked rendition directly so the player can avoid switching qualities. This option only appears when the video can be played independently of separate tracks. A successful probe does not guarantee an entire movie is available.
+
+In a local HTTP test, the 1080p playlist returned 200 and its first chunk returned 410. The movie and TV cases both selected 480p and decoded 72 frames. A live check for *Sherlock Jr.* (1924) reached the film page but the playlist request returned HTTP 403 in the test environment. Live playback remains unverified.
+
 ### Version 0.2.6
 
 LatestMovies recognizes both player list formats seen during testing. The new format includes the content type and caption list. The plugin checks the type and keeps recognized WebVTT tracks.

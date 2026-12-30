@@ -22,8 +22,30 @@ function fullMediaPlaylist(text) {
   return !/^[a-z][a-z0-9+.-]*:/i.test(segment) || isMediaLink(segment);
 }
 
-async function checkHls(url,text,headers,denied) {
-  if (!/^#EXT-X-STREAM-INF:/m.test(text)) return fullMediaPlaylist(text) ? {url} : null;
+// The host limits how long discovery can run and has no AbortSignal.
+// Leave time to check another quality if an individual request stalls.
+async function fetchHlsPart(url,options,denied,hasBackup) {
+  const origin = url.slice(0,url.indexOf('/',8));
+  if (denied.has(origin)) return null;
+  let timer;
+  try {
+    const request = fetch(url,options).then(response => {
+      if ([401,403,429].includes(response.status)) denied.add(origin);
+      return response;
+    });
+    if (!hasBackup || typeof setTimeout !== 'function') return await request;
+    const stalled = new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1450);});
+    return await Promise.race([request,stalled]);
+  } catch (_) { return null; }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
+async function checkHls(url,text,headers,denied,checkStart) {
+  if (!/^#EXT-X-STREAM-INF:/m.test(text)) {
+    if (!fullMediaPlaylist(text)) return null;
+    if (checkStart && await checkStart(url,text,headers,denied) === 'bad') return null;
+    return {url};
+  }
   if (/<(?:!doctype|html|body|script)\b/i.test(text)) return null;
   const variants = [];
   const records = /^#EXT-X-STREAM-INF:([^\r\n]+)[\r\n]+([^#\s][^\r\n]*)/gm;
@@ -42,18 +64,28 @@ async function checkHls(url,text,headers,denied) {
   const origin = url.slice(0,url.indexOf('/',8));
   for (const [index,variant] of variants.slice(0,3).entries()) {
     if (denied.has(origin)) return null;
-    let res;
-    try { res = await fetch(variant.url,{method:'GET',redirect:'manual',headers}); }
-    catch (_) { continue; }
-    if ([401,403,429].includes(res.status)) {
-      denied.add(origin);
-      return null;
-    }
+    const hasBackup = index+1 < Math.min(3,variants.length);
+    const res = await fetchHlsPart(variant.url,{method:'GET',redirect:'manual',headers},denied,hasBackup);
+    if (denied.has(origin)) return null;
+    if (!res) continue;
     if (!res.ok || res.status !== 200 || (res.url && res.url !== variant.url)) continue;
-    try { if (!fullMediaPlaylist((await res.text()).trim())) continue; }
-    catch (_) { continue; }
+    let startup;
+    try {
+      const body = (await res.text()).trim();
+      if (!fullMediaPlaylist(body)) continue;
+      if (checkStart) {
+        startup = await checkStart(variant.url,body,headers,denied,hasBackup);
+        if (startup === 'bad') continue;
+      }
+    } catch (_) { continue; }
     // An isolated video rendition would lose the separate audio or subtitles.
-    if (!index || /^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    if (/^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    if (!index) {
+      // Offer a fixed rendition only after a successful segment request.
+      // This lets the native player avoid a broken automatic quality switch.
+      if (startup === 'ready' && variant.height && variants.length > 1) return {url,fixed:variant};
+      return {url};
+    }
     return {url:variant.url,quality:variant.height ? variant.height+'p' : 'Auto'};
   }
   return null;

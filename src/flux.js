@@ -64,3 +64,46 @@ function fluxSources(page) {
   }
   return rows;
 }
+
+// A working manifest alone doesn't mean a player can open its first chunk.
+// Only check files on the media host itself. Never send request headers,
+// cookies or a range to another domain, or follow redirects from a probe.
+async function fluxStart(playlist, text, headers, denied, hasBackup) {
+  const origin = 'https://api.latestmovies.net';
+  if (!playlist.startsWith(origin+'/')) return 'unknown';
+  const first = /^#EXTINF:[^\r\n]*[\r\n]+(?:#[^\r\n]*[\r\n]+)*([^#\s][^\r\n]*)/m.exec(text);
+  if (!first) return 'bad';
+  const map = /^#EXT-X-MAP:[^\r\n]*?\bURI="([^"]+)"/m.exec(text.slice(0,first.index));
+  const files = map ? [map[1],first[1].trim()] : [first[1].trim()];
+  const base = playlist.split(/[?#]/)[0];
+  let status = 'ready';
+  for (const uri of new Set(files)) {
+    if (denied.has(origin)) return 'bad';
+    if (!uri || /[\s\\#]/.test(uri) || uri.startsWith('//')) return 'bad';
+    const url = uri.startsWith('/') ? origin+uri : /^[a-z][a-z0-9+.-]*:/i.test(uri) ?
+      uri : base.slice(0,base.lastIndexOf('/')+1)+uri;
+    if (!isMediaLink(url) || url === playlist) return 'bad';
+    if (!url.startsWith(origin+'/')) { status = 'unknown'; continue; }
+    // BYTERANGE may start partway through a shared media file. Do not
+    // request unrelated bytes or download the whole file in the JS engine.
+    if (/^#EXT-X-BYTERANGE:|^#EXT-X-MAP:.*BYTERANGE=/m.test(text)) return 'unknown';
+    const opts = {method:'GET',redirect:'manual',headers:Object.assign({},headers,{Range:'bytes=0-1023'})};
+    const response = await fetchHlsPart(url,opts,denied,hasBackup);
+    if (!response || denied.has(origin)) return 'bad';
+    if (response.status === 416) { status = 'unknown'; continue; }
+    if (!response.ok || ![200,206].includes(response.status) || (response.url && response.url !== url)) return 'bad';
+    const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    const size = response.headers.get('content-length');
+    if (size === '0' || /^(?:text\/(?:html|xml)|application\/(?:json|xml|xhtml\+xml))/.test(mime)) return 'bad';
+    if (response.status === 206 && !/^bytes 0-\d+\/(?:\d+|\*)$/i.test(response.headers.get('content-range') || '')) return 'bad';
+    // Yggdrasil keeps binary video bodies out of QuickJS. Other responses
+    // are available as bytes, including error pages with an incorrect MIME.
+    if (/^video\//.test(mime)) continue;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length) return 'bad';
+    const prefix = String.fromCharCode.apply(null,bytes.subarray(0,128)).trim();
+    if (/^(?:<|[\[{]|#EXTM3U|access denied|forbidden|not found)/i.test(prefix)) return 'bad';
+    if (bytes.length < 8) return 'bad';
+  }
+  return status;
+}

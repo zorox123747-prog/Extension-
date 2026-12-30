@@ -33,8 +33,30 @@ function fullMediaPlaylist(text) {
   return !/^[a-z][a-z0-9+.-]*:/i.test(segment) || isMediaLink(segment);
 }
 
-async function checkHls(url,text,headers,denied) {
-  if (!/^#EXT-X-STREAM-INF:/m.test(text)) return fullMediaPlaylist(text) ? {url} : null;
+// The host limits how long discovery can run and has no AbortSignal.
+// Leave time to check another quality if an individual request stalls.
+async function fetchHlsPart(url,options,denied,hasBackup) {
+  const origin = url.slice(0,url.indexOf('/',8));
+  if (denied.has(origin)) return null;
+  let timer;
+  try {
+    const request = fetch(url,options).then(response => {
+      if ([401,403,429].includes(response.status)) denied.add(origin);
+      return response;
+    });
+    if (!hasBackup || typeof setTimeout !== 'function') return await request;
+    const stalled = new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1450);});
+    return await Promise.race([request,stalled]);
+  } catch (_) { return null; }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+}
+
+async function checkHls(url,text,headers,denied,checkStart) {
+  if (!/^#EXT-X-STREAM-INF:/m.test(text)) {
+    if (!fullMediaPlaylist(text)) return null;
+    if (checkStart && await checkStart(url,text,headers,denied) === 'bad') return null;
+    return {url};
+  }
   if (/<(?:!doctype|html|body|script)\b/i.test(text)) return null;
   const variants = [];
   const records = /^#EXT-X-STREAM-INF:([^\r\n]+)[\r\n]+([^#\s][^\r\n]*)/gm;
@@ -53,18 +75,28 @@ async function checkHls(url,text,headers,denied) {
   const origin = url.slice(0,url.indexOf('/',8));
   for (const [index,variant] of variants.slice(0,3).entries()) {
     if (denied.has(origin)) return null;
-    let res;
-    try { res = await fetch(variant.url,{method:'GET',redirect:'manual',headers}); }
-    catch (_) { continue; }
-    if ([401,403,429].includes(res.status)) {
-      denied.add(origin);
-      return null;
-    }
+    const hasBackup = index+1 < Math.min(3,variants.length);
+    const res = await fetchHlsPart(variant.url,{method:'GET',redirect:'manual',headers},denied,hasBackup);
+    if (denied.has(origin)) return null;
+    if (!res) continue;
     if (!res.ok || res.status !== 200 || (res.url && res.url !== variant.url)) continue;
-    try { if (!fullMediaPlaylist((await res.text()).trim())) continue; }
-    catch (_) { continue; }
+    let startup;
+    try {
+      const body = (await res.text()).trim();
+      if (!fullMediaPlaylist(body)) continue;
+      if (checkStart) {
+        startup = await checkStart(variant.url,body,headers,denied,hasBackup);
+        if (startup === 'bad') continue;
+      }
+    } catch (_) { continue; }
     // An isolated video rendition would lose the separate audio or subtitles.
-    if (!index || /^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    if (/^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    if (!index) {
+      // Offer a fixed rendition only after a successful segment request.
+      // This lets the native player avoid a broken automatic quality switch.
+      if (startup === 'ready' && variant.height && variants.length > 1) return {url,fixed:variant};
+      return {url};
+    }
     return {url:variant.url,quality:variant.height ? variant.height+'p' : 'Auto'};
   }
   return null;
@@ -176,7 +208,7 @@ function validFile(res, partial) {
 
 async function probe(item, ext, title, subtitles, denied) {
   try {
-    let url = item.url, selectedQuality;
+    let url = item.url, selectedQuality, fixed;
     const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
     const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
@@ -207,10 +239,12 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
-        const selection = await checkHls(url,text,headers,denied);
+        const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart : null;
+        const selection = await checkHls(url,text,headers,denied,checkStart);
         if (!selection) return null;
         url = selection.url;
         selectedQuality = selection.quality;
+        fixed = selection.fixed;
       } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
                  /<ContentProtection\b/i.test(text)) return null;
     } else if (res.status === 405 || res.status === 501) {
@@ -220,7 +254,7 @@ async function probe(item, ext, title, subtitles, denied) {
       if (!res.ok || (res.url && res.url !== url) || !validFile(res,true)) return null;
     } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
-    return {url, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
+    return {url, fixed, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
       quality:selectedQuality || (height ? height[1] + 'p' : 'Auto'), headers, subtitles};
   } catch (_) { return null; }
 }
@@ -407,7 +441,19 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
         }
         return stream;
       }),queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget));
-      if (streams.length) return streams;
+      if (streams.length) {
+        const out = new Map();
+        for (const stream of streams) {
+          const fixed = stream.fixed;
+          delete stream.fixed;
+          out.set(stream.url,stream);
+          if (fixed && !out.has(fixed.url)) {
+            out.set(fixed.url,Object.assign({},stream,{url:fixed.url,quality:fixed.height+'p',
+              subServer:stream.subServer+' Fixed',streamType:'hls',isAdaptive:false}));
+          }
+        }
+        return Array.from(out.values());
+      }
     }
     return [];
   } catch (_) {

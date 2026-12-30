@@ -66,6 +66,7 @@ async function run(id,args=movie,options={}) {
         return {ok:true,status:200,url,text:async()=>'<html><body></body></html>'};
       }
       requests.push([url,init]);
+      if (url===chunkUrl && !options.rawSegments) return segmentReply();
       if (options.probe) return options.probe(init,url);
       if (options.fail) throw Error('offline');
       return {ok:true,status:200,headers:{get:()=>null},text:async()=>stream,...options.reply};
@@ -328,6 +329,12 @@ test('typed movie and episode IDs cannot be mixed',async()=>{
 
 const mediaPlaylist = '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:5.0,\nchunk.ts\n#EXT-X-ENDLIST';
 const fluxUrl = 'https://api.latestmovies.net/stream/example_public_video.m3u8';
+const chunkUrl = 'https://api.latestmovies.net/stream/chunk.ts';
+function segmentReply(status=206, mime='video/mp2t', content='') {
+  const headers = {'content-type':mime,'content-range':'bytes 0-1023/200000','content-length':'1024'};
+  return {ok:status===200 || status===206,status,headers:{get:key=>headers[key]||null},
+    arrayBuffer:async()=>new TextEncoder().encode(content).buffer};
+}
 const juniper = {label:'Juniper',type:'hls',quality:'720p',url:fluxUrl};
 function fluxPage(rows=[juniper]) {
   return {sniffedMedia:[],sniffedUrls:[],userAgent:'Yggdrasil test',
@@ -337,7 +344,7 @@ test('LatestMovies reads public HLS at load and checks the playlist',async()=>{
   for (const args of [movie,show]) {
     const options = {page:fluxPage(),reply:{text:async()=>mediaPlaylist}};
     const {result,requests}=await run('latestmovies',args,options);
-    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl,chunkUrl]);
     assert.equal(result[0].quality,'720p');
     assert.equal(result[0].subServer,'Juniper');
     assert.equal(result[0].url,fluxUrl);
@@ -388,7 +395,7 @@ test('LatestMovies drops a dead muxed quality and keeps the resolution that resp
   const probe = (opts,url)=>url===fluxUrl ? hlsReply(hlsMaster) :
     url.endsWith('/high.m3u8') ? {status:404,ok:false} : hlsReply(mediaPlaylist);
   const {result,requests}=await run('latestmovies',movie,{page:fluxPage(),probe});
-  assert.equal(requests.length,3);
+  assert.equal(requests.length,4);
   assert.equal(result[0].url,'https://api.latestmovies.net/stream/low.m3u8');
   assert.equal(result[0].quality,'480p');
   assert.equal(result[0].subServer,'Juniper');
@@ -399,7 +406,7 @@ test('LatestMovies retains adaptive audio groups and stops on a denied media pla
     const probe=(opts,url)=>url===fluxUrl ? hlsReply(grouped) :
       status===200 || url.endsWith('low.m3u8') ? hlsReply(mediaPlaylist) : {status,ok:false};
     const {result,requests}=await run('latestmovies',movie,{page:fluxPage(),probe});
-    assert.equal(requests.length,status===410?3:2);
+    assert.equal(requests.length,status===410?4:status===200?3:2);
     if(status===200 || status===410) assert.equal(result[0].url,fluxUrl);
     else assert.deepEqual(result,[]);
   }
@@ -468,7 +475,7 @@ test('LatestMovies gets a static listing and verifies media without a WebView', 
     });
     assert.deepEqual(docs,[['https://latestmovies.net/embed/flux?id=42&type='+(args===movie?'movie':'tv&s=2&e=9'),'GET','manual']]);
     assert.deepEqual(visits,[]);
-    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl,chunkUrl]);
     assert.deepEqual(result.map(row=>[row.url,row.quality]),[[fluxUrl,'720p']]);
   }
 });
@@ -503,7 +510,7 @@ test('LatestMovies reads current movie and TV lists without evaluating the page 
     ]});
     const {requests,visits,result}=await run('latestmovies',args,{document,noBrowser:true,reply:{text:async()=>mediaPlaylist}});
     assert.equal(visits.length,0);
-    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl,chunkUrl]);
     assert.equal(result[0].url,fluxUrl);
     assert.deepEqual(result[0].subtitles,[{url:engTrack.url,language:'en',headers:{}}]);
     assert.ok(!JSON.stringify([result,requests]).includes('private-test'));
@@ -571,4 +578,67 @@ test('An HLS response with no media segment cannot start the player',async()=>{
     const {result}=await run('reels',movie,{reply});
     assert.deepEqual(result,[]);
   }
+});
+
+function fluxPlayback(probe) {
+  return run('latestmovies',movie,{document:currentFlux({streams:[juniper],isTv:false}),
+    rawSegments:true,noBrowser:true,probe});
+}
+test('LatestMovies tries another rendition when a 200 playlist leads to an unavailable first segment',async()=>{
+  for (const failed of [segmentReply(404),segmentReply(503),segmentReply(200,'text/html'),
+    segmentReply(200,'application/octet-stream','<html>Failure</html>')]) {
+    const {result,requests}=await fluxPlayback((opts,url)=>{
+      if (url===fluxUrl) return hlsReply(hlsMaster);
+      if (url.endsWith('high.m3u8')) return hlsReply(mediaPlaylist.replace('chunk.ts','bad.ts'));
+      if (url.endsWith('low.m3u8')) return hlsReply(mediaPlaylist);
+      return url===chunkUrl ? segmentReply() : failed;
+    });
+    assert.deepEqual(result.map(r=>[r.quality,r.url]),[['480p',fluxUrl.replace('example_public_video','low')]]);
+    assert.equal(result[0].headers.Range,undefined);
+    assert.equal(requests.length,5);
+    for (const [url,opts] of requests) {
+      assert.equal(opts.redirect,'manual');
+      assert.equal(opts.headers.Range,url.endsWith('.ts')?'bytes=0-1023':undefined);
+    }
+  }
+});
+test('LatestMovies stops on denied or rate limited segments',async()=>{
+  for (const status of [401,403,429]) {
+    const {result,requests}=await fluxPlayback((opts,url)=>url===fluxUrl ? hlsReply(hlsMaster) :
+      url===chunkUrl ? segmentReply(status) : hlsReply(mediaPlaylist));
+    assert.deepEqual(result,[]);
+    assert.equal(requests.length,3);
+  }
+});
+test('LatestMovies offers a checked fixed quality alongside adaptive playback for muxed video',async()=>{
+  const {result}=await fluxPlayback((opts,url)=>url===fluxUrl ? hlsReply(hlsMaster) :
+    url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist));
+  assert.deepEqual(result.map(r=>[r.url,r.subServer]),[
+    [fluxUrl,'Juniper'],[fluxUrl.replace('example_public_video','high'),'Juniper Fixed']]);
+  assert.equal(result[1].quality,'1080p');
+  assert.equal(result[1].isAdaptive,false);
+  assert.ok(result.every(r=>!r.fixed && !r.headers.Range));
+});
+test('LatestMovies checks fMP4 initialization before requesting any media',async()=>{
+  const playlist=mediaPlaylist.replace('#EXTINF:', '#EXT-X-MAP:URI="init.mp4"\n#EXTINF:');
+  const {result,requests}=await fluxPlayback((opts,url)=>url===fluxUrl ? hlsReply(playlist) : segmentReply(410));
+  assert.deepEqual(result,[]);
+  assert.deepEqual(requests.map(r=>r[0]),[fluxUrl,'https://api.latestmovies.net/stream/init.mp4']);
+});
+test('LatestMovies never probes a separate CDN, shared byte-range file, or playback keys',async()=>{
+  for (const part of ['https://cdn.example.org/movie.ts','#EXT-X-BYTERANGE:888@1200\nmedia.mp4']) {
+    const {result,requests}=await fluxPlayback((opts,url)=>hlsReply(mediaPlaylist.replace('chunk.ts',part)));
+    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+    assert.deepEqual(result.map(r=>r.url),[fluxUrl]);
+  }
+});
+test('LatestMovies reserves time for a backup if the first segment stalls',async()=>{
+  const {result,requests}=await fluxPlayback((opts,url)=>{
+    if (url===fluxUrl) return hlsReply(hlsMaster);
+    if (url.endsWith('high.m3u8')) return hlsReply(mediaPlaylist.replace('chunk.ts','slow.ts'));
+    if (url.endsWith('slow.ts')) return new Promise(()=>{});
+    return url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist);
+  });
+  assert.equal(requests.length,5);
+  assert.deepEqual(result.map(r=>r.quality),['480p']);
 });

@@ -104,7 +104,7 @@ function validFile(res, partial) {
 
 async function probe(item, ext, title, subtitles, denied) {
   try {
-    let url = item.url, selectedQuality;
+    let url = item.url, selectedQuality, fixed;
     const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
     const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
@@ -135,10 +135,12 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
-        const selection = await checkHls(url,text,headers,denied);
+        const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart : null;
+        const selection = await checkHls(url,text,headers,denied,checkStart);
         if (!selection) return null;
         url = selection.url;
         selectedQuality = selection.quality;
+        fixed = selection.fixed;
       } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
                  /<ContentProtection\b/i.test(text)) return null;
     } else if (res.status === 405 || res.status === 501) {
@@ -148,7 +150,7 @@ async function probe(item, ext, title, subtitles, denied) {
       if (!res.ok || (res.url && res.url !== url) || !validFile(res,true)) return null;
     } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
-    return {url, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
+    return {url, fixed, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
       quality:selectedQuality || (height ? height[1] + 'p' : 'Auto'), headers, subtitles};
   } catch (_) { return null; }
 }
@@ -335,7 +337,19 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
         }
         return stream;
       }),queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget));
-      if (streams.length) return streams;
+      if (streams.length) {
+        const out = new Map();
+        for (const stream of streams) {
+          const fixed = stream.fixed;
+          delete stream.fixed;
+          out.set(stream.url,stream);
+          if (fixed && !out.has(fixed.url)) {
+            out.set(fixed.url,Object.assign({},stream,{url:fixed.url,quality:fixed.height+'p',
+              subServer:stream.subServer+' Fixed',streamType:'hls',isAdaptive:false}));
+          }
+        }
+        return Array.from(out.values());
+      }
     }
     return [];
   } catch (_) {
