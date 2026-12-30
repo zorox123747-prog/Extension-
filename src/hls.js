@@ -57,7 +57,10 @@ async function checkHls(url,text,headers,denied,checkStart) {
     if (!resolution && codecs && codecs[1].split(',').every(c=>/^\s*(mp4a|opus|ac-3|ec-3)/i.test(c))) continue;
     const child = childPlaylist(url,record[2].trim());
     if (child && !variants.some(v=>v.url===child)) {
-      variants.push({url:child,height:resolution ? Number(resolution[1]) : 0});
+      const bandwidth = /(?:^|,)\s*BANDWIDTH=(\d+)/i.exec(attrs);
+      variants.push({url:child,height:resolution ? Number(resolution[1]) : 0,
+        bitrate:bandwidth ? Number(bandwidth[1]) : 0,
+        avc:!!(codecs && /\bavc[13]\b/i.test(codecs[1]))});
     }
   }
   if (!variants.length) return null;
@@ -83,7 +86,10 @@ async function checkHls(url,text,headers,denied,checkStart) {
     if (!index) {
       // Offer a fixed rendition only after a successful segment request.
       // This lets the native player avoid a broken automatic quality switch.
-      if (startup === 'ready' && variant.height && variants.length > 1) return {url,fixed:variant};
+      if (startup === 'ready' && variant.height && variants.length > 1) {
+        const fixed = await checkStart.chooseFixed(variants,headers,denied);
+        return {url,fixed};
+      }
       return {url};
     }
     return {url:variant.url,quality:variant.height ? variant.height+'p' : 'Auto'};

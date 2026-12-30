@@ -66,7 +66,7 @@ const routes = [
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }]
 ];
-const version = '0.2.7';
+const version = '0.2.8';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [

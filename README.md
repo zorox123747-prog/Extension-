@@ -25,6 +25,14 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.2.8
+
+All ten plugins identify HLS streams explicitly using the [Euthopiar provider](https://github.com/TheARCreactorGUY/Plugins/blob/main/providers/bingr.js) fields. The adaptive flag is set only for a master playlist. As in [TJ-Plugins’ CineJoy](https://github.com/TanveerForge/TJ-Plugins/blob/main/CineJoy/plugin.js), the plugin checks candidates before listing them. A denied playlist stays out of the results.
+
+LatestMovies keeps the adaptive stream and checks one lower-bandwidth option for **Juniper Fixed**. It prefers H.264 at up to 720p. If the extra check fails or takes longer than 1.1 seconds, the previous checked rendition stays available. Separate audio or subtitle groups still require the adaptive stream.
+
+In a local HTTP test the first 1080p segment loaded but the second was unavailable. Version 0.2.7 still selected the 1080p playlist for fixed playback. Version 0.2.8 selected the 480p playlist and decoded all 72 frames in both movie and TV tests. Live playback remains unverified.
+
 ### Version 0.2.7
 
 LatestMovies now tests the start of the first same-host video segment, plus the initialization file when present. It requests up to 1 KiB per file. Servers can ignore the range request. The plugin skips probes of separate CDNs and shared byte-range files. Denied access or rate limits stop new probes on that host.

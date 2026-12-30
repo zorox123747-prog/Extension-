@@ -614,8 +614,8 @@ test('LatestMovies offers a checked fixed quality alongside adaptive playback fo
   const {result}=await fluxPlayback((opts,url)=>url===fluxUrl ? hlsReply(hlsMaster) :
     url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist));
   assert.deepEqual(result.map(r=>[r.url,r.subServer]),[
-    [fluxUrl,'Juniper'],[fluxUrl.replace('example_public_video','high'),'Juniper Fixed']]);
-  assert.equal(result[1].quality,'1080p');
+    [fluxUrl,'Juniper'],[fluxUrl.replace('example_public_video','low'),'Juniper Fixed']]);
+  assert.equal(result[1].quality,'480p');
   assert.equal(result[1].isAdaptive,false);
   assert.ok(result.every(r=>!r.fixed && !r.headers.Range));
 });
@@ -641,4 +641,39 @@ test('LatestMovies reserves time for a backup if the first segment stalls',async
   });
   assert.equal(requests.length,5);
   assert.deepEqual(result.map(r=>r.quality),['480p']);
+});
+
+test('LatestMovies does not replace a checked rendition with a broken lower quality',async()=>{
+  for (const status of [403,404,410,503]) {
+    const {result,requests}=await fluxPlayback((opts,url)=>{
+      if (url===fluxUrl) return hlsReply(hlsMaster);
+      if (url.endsWith('low.m3u8')) return hlsReply(mediaPlaylist.replace('chunk.ts','bad.ts'));
+      if (url.endsWith('bad.ts')) return segmentReply(status);
+      return url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist);
+    });
+    assert.ok(requests.at(-1)[0].endsWith('bad.ts'));
+    assert.deepEqual(result.map(r=>r.url),[fluxUrl,fluxUrl.replace('example_public_video','high')]);
+  }
+});
+test('LatestMovies prefers a checked AVC fallback over HEVC on a high-bitrate master',async()=>{
+  const masterText=hlsMaster.replace('RESOLUTION=854x480','RESOLUTION=854x480,CODECS="hvc1.1"')+
+    '\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"\nmid.m3u8';
+  const {result}=await fluxPlayback((opts,url)=>url===fluxUrl ? hlsReply(masterText) :
+    url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist));
+  assert.equal(result[0].url,fluxUrl);
+  assert.equal(result[1].quality,'720p');
+  assert.ok(result[1].url.endsWith('mid.m3u8'));
+});
+test('Every provider identifies adaptive and fixed HLS sources for the native player',async()=>{
+  for (const {id} of scrapers) {
+    const {result}=await run(id,movie,{probe:(opts,url)=>hlsReply(url===master?hlsMaster:mediaPlaylist)});
+    assert.deepEqual(result.map(r=>[r.type,r.streamType,r.format,r.isAdaptive]),[['hls','hls','m3u8',true]],id);
+    const media=await run(id,movie,{reply:hlsReply(mediaPlaylist)});
+    assert.equal(media.result[0].isAdaptive,false,id);
+  }
+});
+test('LatestMovies identifies the adaptive master and independent lower rendition separately',async()=>{
+  const {result}=await fluxPlayback((opts,url)=>url===fluxUrl ? hlsReply(hlsMaster) :
+    url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist));
+  assert.deepEqual(result.map(r=>[r.streamType,r.isAdaptive]),[['hls',true],['hls',false]]);
 });

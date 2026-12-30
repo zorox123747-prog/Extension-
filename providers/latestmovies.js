@@ -114,6 +114,39 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
   return status;
 }
 
+// Keep the original adaptive stream. A separate fixed option should offer
+// a lower data rate, preferably AVC at up to 720p, if the host provides it.
+fluxStart.chooseFixed = async function(variants,headers,denied) {
+  const first = variants[0];
+  const choices = variants.slice(1).filter(v => {
+    if (!v.height || v.height > first.height) return false;
+    if (first.bitrate && v.bitrate) return v.bitrate < first.bitrate;
+    return v.height < first.height;
+  });
+  const priority = v => (v.avc ? 2 : 0) + (v.height <= 720 ? 1 : 0);
+  choices.sort((a,b)=> priority(b)-priority(a) ||
+    (a.height<=720 ? b.height-a.height : a.height-b.height) || a.bitrate-b.bitrate);
+  const alt = choices[0];
+  if (!alt) return first;
+  async function verify() {
+    const res = await fetchHlsPart(alt.url,{method:'GET',redirect:'manual',headers},denied,true);
+    if (expired || !res || !res.ok || res.status !== 200 || (res.url && res.url !== alt.url)) return first;
+    const body = (await res.text()).trim();
+    if (expired || !fullMediaPlaylist(body)) return first;
+    return await fluxStart(alt.url,body,headers,denied,true) === 'ready' ? alt : first;
+  }
+  // This lookup is optional. Do not let it consume the main discovery deadline.
+  let timer, expired = false;
+  try {
+    const ready = verify();
+    if (typeof setTimeout !== 'function') return await ready;
+    return await Promise.race([ready,new Promise(resolve=>{
+      timer = setTimeout(()=>{ expired=true; resolve(first); },1100);
+    })]);
+  } catch (_) { return first; }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+};
+
 function locate({id,tv,s,e}) {
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }
@@ -176,7 +209,10 @@ async function checkHls(url,text,headers,denied,checkStart) {
     if (!resolution && codecs && codecs[1].split(',').every(c=>/^\s*(mp4a|opus|ac-3|ec-3)/i.test(c))) continue;
     const child = childPlaylist(url,record[2].trim());
     if (child && !variants.some(v=>v.url===child)) {
-      variants.push({url:child,height:resolution ? Number(resolution[1]) : 0});
+      const bandwidth = /(?:^|,)\s*BANDWIDTH=(\d+)/i.exec(attrs);
+      variants.push({url:child,height:resolution ? Number(resolution[1]) : 0,
+        bitrate:bandwidth ? Number(bandwidth[1]) : 0,
+        avc:!!(codecs && /\bavc[13]\b/i.test(codecs[1]))});
     }
   }
   if (!variants.length) return null;
@@ -202,7 +238,10 @@ async function checkHls(url,text,headers,denied,checkStart) {
     if (!index) {
       // Offer a fixed rendition only after a successful segment request.
       // This lets the native player avoid a broken automatic quality switch.
-      if (startup === 'ready' && variant.height && variants.length > 1) return {url,fixed:variant};
+      if (startup === 'ready' && variant.height && variants.length > 1) {
+        const fixed = await checkStart.chooseFixed(variants,headers,denied);
+        return {url,fixed};
+      }
       return {url};
     }
     return {url:variant.url,quality:variant.height ? variant.height+'p' : 'Auto'};
@@ -316,7 +355,7 @@ function validFile(res, partial) {
 
 async function probe(item, ext, title, subtitles, denied) {
   try {
-    let url = item.url, selectedQuality, fixed;
+    let url = item.url, selectedQuality, fixed, isAdaptive;
     const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
     const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
@@ -350,6 +389,7 @@ async function probe(item, ext, title, subtitles, denied) {
         const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart : null;
         const selection = await checkHls(url,text,headers,denied,checkStart);
         if (!selection) return null;
+        isAdaptive = selection.url === url && /^#EXT-X-STREAM-INF:/m.test(text);
         url = selection.url;
         selectedQuality = selection.quality;
         fixed = selection.fixed;
@@ -362,8 +402,10 @@ async function probe(item, ext, title, subtitles, denied) {
       if (!res.ok || (res.url && res.url !== url) || !validFile(res,true)) return null;
     } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
-    return {url, fixed, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
+    const stream = {url, fixed, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
       quality:selectedQuality || (height ? height[1] + 'p' : 'Auto'), headers, subtitles};
+    if (ext === 'm3u8') Object.assign(stream,{type:'hls',streamType:'hls',isAdaptive});
+    return stream;
   } catch (_) { return null; }
 }
 

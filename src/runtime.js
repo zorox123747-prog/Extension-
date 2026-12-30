@@ -104,7 +104,7 @@ function validFile(res, partial) {
 
 async function probe(item, ext, title, subtitles, denied) {
   try {
-    let url = item.url, selectedQuality, fixed;
+    let url = item.url, selectedQuality, fixed, isAdaptive;
     const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
     const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
@@ -138,6 +138,7 @@ async function probe(item, ext, title, subtitles, denied) {
         const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart : null;
         const selection = await checkHls(url,text,headers,denied,checkStart);
         if (!selection) return null;
+        isAdaptive = selection.url === url && /^#EXT-X-STREAM-INF:/m.test(text);
         url = selection.url;
         selectedQuality = selection.quality;
         fixed = selection.fixed;
@@ -150,8 +151,10 @@ async function probe(item, ext, title, subtitles, denied) {
       if (!res.ok || (res.url && res.url !== url) || !validFile(res,true)) return null;
     } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
-    return {url, fixed, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
+    const stream = {url, fixed, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
       quality:selectedQuality || (height ? height[1] + 'p' : 'Auto'), headers, subtitles};
+    if (ext === 'm3u8') Object.assign(stream,{type:'hls',streamType:'hls',isAdaptive});
+    return stream;
   } catch (_) { return null; }
 }
 
