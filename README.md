@@ -12,7 +12,7 @@ Open **Settings → Plugins & Scrapers → Repositories**. Paste the URL below a
 https://raw.githubusercontent.com/zorox123747-prog/Extension-/main/manifest.json
 ```
 
-Enable one provider at a time in **Scrapers**. Android runs background page resolution serially, so enabling several sites can increase wait times. Keep the sources you already use enabled until you have tested playback.
+**Switch on one provider under Scrapers.** All switches start off, and updates keep your existing choices. With every switch off, the app skips this entire repository. Reopen the title after switching on a provider. Android runs background page resolution serially, so enabling several sites can increase wait times. Keep the sources you already use enabled until you have tested playback.
 
 | Supported requests | Providers |
 | --- | --- |
@@ -24,6 +24,10 @@ Each provider uses the host's background browser to load the selected page. The 
 ## Checking a source
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
+
+### Version 0.1.3
+
+Yggdrasil can pass an IMDb ID through unchanged, especially when its TMDB mapping is unavailable. Title-based providers can now search by title and year without that conversion. When a provider needs the numeric ID or missing metadata, it requests a matching movie or series record from Cinemeta. That service receives the IMDb ID and network request. No extra request is needed for ordinary TMDB IDs.
 
 ### Version 0.1.2
 

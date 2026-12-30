@@ -46,6 +46,10 @@ async function run(id,args=movie,options={}) {
         sniffedUrls:[master,caption.url],sniffedSubtitles:[caption], ...options.page};
     }},
     fetch:async (url,init) => {
+      if (url.startsWith('https://v3-cinemeta.strem.io/') || url.startsWith('https://cinemeta-live.strem.io/')) {
+        if (options.catalog) return options.catalog(url,init);
+        return {ok:false};
+      }
       if (url.startsWith('https://api.themoviedb.org/')) return {ok:true,json:async()=>options.cached};
       if (url.startsWith('https://www.themoviedb.org/')) return {
         ok:true,url:options.redirect || url.split('?')[0]+'-red-kite',
@@ -200,4 +204,56 @@ test('the 1Waves screenshare demo never becomes a playable source',async()=>{
   const {requests,result}=await run('waves',movie,{page});
   assert.equal(requests.length,0);
   assert.equal(result.length,0);
+});
+test('IMDb-only movies reach the same player pages as numeric TMDB IDs', async()=>{
+  for (const {id} of scrapers) {
+    const lookup=[];
+    const catalog=async (url,init)=>{
+      lookup.push([url,init.redirect]);
+      return {ok:true,json:async()=>({meta:{id:'tt1234567',type:'movie',moviedb_id:'42',name:'Red Kite',year:2024}})};
+    };
+    const {result,visits}=await run(id,['tt1234567','movie'],{catalog});
+    assert.equal(result.length,1,id);
+    assert.equal(visits.at(-1),'https://'+paths[id][0]);
+    assert.deepEqual(lookup,[['https://v3-cinemeta.strem.io/meta/movie/tt1234567.json','manual']]);
+  }
+});
+test('TV IMDb IDs keep season and episode, with or without an episode suffix', async()=>{
+  for (const {id,supportedTypes} of scrapers.filter(s=>s.supportedTypes.includes('tv'))) {
+    for (const key of ['tt1234567','tt1234567:2:9']) {
+      const catalog=async url=>({ok:url.endsWith('/series/tt1234567.json'),
+        json:async()=>({meta:{id:'tt1234567',type:'series',moviedb_id:42,name:'Red Kite',year:'2024–'}})});
+      const {result,visits}=await run(id,[key,'tv',2,9],{catalog});
+      assert.equal(result.length,1,id);
+      assert.equal(visits.at(-1),'https://'+paths[id][0].split('/')[0]+paths[id][1]);
+    }
+  }
+});
+test('missing, mismatched or mature ID mappings do not open a player',async()=>{
+  const meta={id:'tt1234567',type:'movie',moviedb_id:42};
+  for(const change of [{id:'tt1234568'},{moviedb_id:null},{type:'series'},{adult:true},{moviedb_id:'42/path'}]){
+    const catalog=async()=>({ok:true,json:async()=>({meta:{...meta,...change}})});
+    const {result,visits}=await run('waves',['tt1234567','movie'],{catalog});
+    assert.deepEqual(result,[]);
+    assert.deepEqual(visits,[]);
+  }
+});
+test('title providers do not require an IMDb conversion for a complete title and year',async()=>{
+  for(const id of ['apexmovies','koddo']) {
+    const {result}=await run(id,['tt1234567','movie',null,null,movie[4]]);
+    assert.equal(result.length,1);
+  }
+});
+test('follow just the matching Cinemeta live redirect once',async()=>{
+  for (const valid of [true,false]) {
+    let count=0;
+    const catalog=async url=>{
+      ++count;
+      if(url.startsWith('https://cinemeta-live.strem.io/'))return {ok:true,json:async()=>({meta:{id:'tt1234567',type:'movie',moviedb_id:42}})};
+      return {status:307,ok:false,headers:{get:()=>valid ? 'https://cinemeta-live.strem.io/meta/movie/tt1234567.json' : 'https://other.example/meta/movie/tt1234567.json'}};
+    };
+    const {result}=await run('reels',['tt1234567','movie'],{catalog});
+    assert.equal(count,valid?2:1);
+    assert.equal(result.length,valid?1:0);
+  }
 });

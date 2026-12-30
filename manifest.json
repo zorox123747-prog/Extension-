@@ -1,12 +1,12 @@
 {
   "name": "Yggdrasil · Experimental providers",
   "author": "0kaarun",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "scrapers": [
     {
       "id": "waves",
       "name": "1Waves",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/waves.js",
       "enabled": false,
       "hasSettings": false,
@@ -14,24 +14,24 @@
         "movie",
         "tv"
       ],
-      "description": "Experimental · www.1waves.gd · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · www.1waves.gd · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "aether",
       "name": "Aether",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/aether.js",
       "enabled": false,
       "hasSettings": false,
       "supportedTypes": [
         "movie"
       ],
-      "description": "Experimental · aether.st · Movies. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · aether.st · Movies. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "sweetfox",
       "name": "SweetFox",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/sweetfox.js",
       "enabled": false,
       "hasSettings": false,
@@ -39,12 +39,12 @@
         "movie",
         "tv"
       ],
-      "description": "Experimental · sweetfox.st · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · sweetfox.st · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "reels",
       "name": "7Reels",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/reels.js",
       "enabled": false,
       "hasSettings": false,
@@ -52,24 +52,24 @@
         "movie",
         "tv"
       ],
-      "description": "Experimental · 7reels.cc · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · 7reels.cc · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "apexmovies",
       "name": "ApexMovies",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/apexmovies.js",
       "enabled": false,
       "hasSettings": false,
       "supportedTypes": [
         "movie"
       ],
-      "description": "Experimental · apexmovies.net · Movies. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · apexmovies.net · Movies. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "bingeflix",
       "name": "BingeFlix",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/bingeflix.js",
       "enabled": false,
       "hasSettings": false,
@@ -77,12 +77,12 @@
         "movie",
         "tv"
       ],
-      "description": "Experimental · bingeflix.tv · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · bingeflix.tv · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "cinejoy",
       "name": "CineJoy",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/cinejoy.js",
       "enabled": false,
       "hasSettings": false,
@@ -90,36 +90,36 @@
         "movie",
         "tv"
       ],
-      "description": "Experimental · cinejoy.pk · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · cinejoy.pk · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "cinewave",
       "name": "CineWave",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/cinewave.js",
       "enabled": false,
       "hasSettings": false,
       "supportedTypes": [
         "movie"
       ],
-      "description": "Experimental · watch.cinewave.qzz.io · Movies. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · watch.cinewave.qzz.io · Movies. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "koddo",
       "name": "Koddo",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/koddo.js",
       "enabled": false,
       "hasSettings": false,
       "supportedTypes": [
         "movie"
       ],
-      "description": "Experimental · koddo.to · Movies. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · koddo.to · Movies. Uses the app’s background browser. Playback unverified."
     },
     {
       "id": "latestmovies",
       "name": "LatestMovies",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "filename": "providers/latestmovies.js",
       "enabled": false,
       "hasSettings": false,
@@ -127,7 +127,7 @@
         "movie",
         "tv"
       ],
-      "description": "Experimental · latestmovies.net · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
+      "description": "Switch on to test · latestmovies.net · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
     }
   ]
 }
