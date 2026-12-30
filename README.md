@@ -25,6 +25,14 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.2.6
+
+LatestMovies recognizes both player list formats seen during testing. The new format includes the content type and caption list. The plugin checks the type and keeps recognized WebVTT tracks.
+
+All ten plugins check up to three same-host HLS renditions before returning a master playlist. A broken video playlist can fall back to a working quality. Streams that rely on separate audio or captions keep the master playlist. Access denials and rate limits stop checks for that host.
+
+A second live check with *The General* (1926) returned no verified streams from the ten providers. The updated LatestMovies parser identified its playlist, but the host returned HTTP 403. Offline checks passed for all ten movie routes and six supported TV routes. Each recovered from a missing 1080p playlist and decoded 72 frames of a local 480p test clip. These checks do not verify live playback on Android.
+
 ### Version 0.2.5
 
 LatestMovies reads the public movie or episode document directly when it includes a player list. This avoids waiting behind other browser-based lookups. A normal page that needs JavaScript can still use the background browser. Redirects, denied requests and empty lists stop the lookup. Video access still depends on the provider.

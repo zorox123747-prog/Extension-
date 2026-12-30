@@ -4,67 +4,103 @@ const provider = {"name":"LatestMovies","tv":true,"byTitle":false,"click":false}
 const site = 'https://latestmovies.net';
 
 
-// This endpoint normally supplies the complete player document. Reading the
-// public list directly keeps it out of Android's single WebView queue.
+// Read only literal JSON from the movie/episode document. Never evaluate
+// page scripts or send other player state, credentials or proof fields.
+function readFluxDocument(page, url) {
+  if (!page || page.finalUrl !== url) return null;
+  const html = String(page.html || '');
+  if (html.length > 1024000 ||
+      /<title[^>]*>\s*(?:Just a moment|Access denied|Attention Required|Sign in|Not found|404\b|50[0234]\b)/i.test(html)) return null;
+  const modern = /\bwindow\.__FLUX\s*=/g;
+  const legacy = /\bconst\s+STREAMS\s*=/g;
+  const hasConfig = modern.test(html);
+  const hasList = legacy.test(html);
+  if (!hasConfig && !hasList) return page;
+  if ((hasConfig && hasList) || modern.test(html) || legacy.test(html)) return null;
+  const tv = url.includes('&type=tv&');
+  let entries, tracks = [];
+  try {
+    if (hasConfig) {
+      const field = /<script\b[^>]*>\s*window\.__FLUX\s*=\s*(\{[\s\S]*?\})\s*;?\s*<\/script\s*>/i.exec(html);
+      if (!field) return null;
+      const config = JSON.parse(field[1]);
+      if (config.isTv !== tv || config.adult || config.isAdult) return null;
+      entries = config.streams;
+      if (Array.isArray(config.subs)) {
+        tracks = config.subs.slice(0,60).filter(t => t && typeof t.url === 'string' &&
+          /^https:\/\/cache\.vdrk\.site\/v3\/[^?#\s]+\.vtt(?:\?[^#\s]*)?$/i.test(t.url) &&
+          typeof t.lang === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]+)?$/i.test(t.lang))
+          .map(t => ({url:t.url,lang:t.lang}));
+      }
+    } else {
+      const field = /(?:^|[;>\n])\s*const\s+STREAMS\s*=\s*(\[[\s\S]*?\])\s*;/.exec(html);
+      if (!field) return null;
+      entries = JSON.parse(field[1]);
+    }
+  } catch (_) { return null; }
+  if (!Array.isArray(entries) || !entries.length) return null;
+  return {finalUrl:url, userAgent:page.userAgent, fluxRows:entries,
+    sniffedSubtitles:tracks.concat(page.sniffedSubtitles || [])};
+}
+
 async function loadFluxPage(path) {
   if (!/^\/embed\/flux\?id=\d+&type=(?:movie|tv&s=\d+&e=\d+)$/.test(path)) return null;
   const url = site + path;
   const response = await fetch(url,{method:'GET',redirect:'manual'});
   if (!response.ok || response.status !== 200 || response.url !== url) return null;
   const html = await response.text();
-  if (typeof html !== 'string' || !html || html.length > 1024000 ||
-      /<title[^>]*>\s*(?:Just a moment|Access denied|Attention Required|Sign in|Not found|404\b|50[0234]\b)/i.test(html)) return null;
-  if (/\bconst\s+STREAMS\s*=/.test(html)) return {html,finalUrl:url};
-  // A normal app shell may render its player later. Do not re-request
-  // rejected documents, redirects, empty lists, or failed playlists.
+  if (typeof html !== 'string') return null;
+  const doc = readFluxDocument({html,finalUrl:url},url);
+  if (!doc || doc.fluxRows) return doc;
   if (!/<(?:html|body)[\s>]/i.test(html) || typeof Browser === 'undefined') return null;
-  return render(path,{timeoutMs:8500,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
+  const page = await render(path,{timeoutMs:8500,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
+  return readFluxDocument(page,url);
 }
 
-// Only parse the public Juniper rows in LatestMovies' own movie/episode
-// document. Never evaluate the scripts or request another provider's server.
 function fluxSources(page) {
   const rows = [];
-  const declarations = /(?:^|[;>\n])\s*const\s+STREAMS\s*=\s*(\[[\s\S]*?\])\s*;/g;
-  const markup = String(page.html || '').slice(0,1024000);
-  let match;
-  while ((match = declarations.exec(markup)) && rows.length < 6) {
-    let entries;
-    try { entries = JSON.parse(match[1]); } catch (_) { continue; }
-    if (!Array.isArray(entries)) continue;
-    for (const row of entries) {
-      if (!row || row.type !== 'hls' || row.label !== 'Juniper' || typeof row.url !== 'string') continue;
-      if (!/^https:\/\/api\.latestmovies\.net\/stream\/[A-Za-z0-9_-]{16,}\.m3u8(?:\?[^#"'<>\s]*)?$/.test(row.url)) continue;
-      const q = /\b(240|360|480|540|720|1080|1440|2160)p\b/i.exec(String(row.quality || ''));
-      const headers = {Referer:site+'/'};
-      if (page.userAgent) headers['User-Agent'] = page.userAgent;
-      rows.push({url:row.url,quality:q ? q[1]+'p' : 'Auto',headers,subServer:'Juniper'});
-      if (rows.length === 6) break;
-    }
+  for (const row of page.fluxRows || []) {
+    if (!row || row.type !== 'hls' || row.label !== 'Juniper' || typeof row.url !== 'string') continue;
+    if (!/^https:\/\/api\.latestmovies\.net\/stream\/[A-Za-z0-9_-]{16,}\.m3u8(?:\?[^#"'<>\s]*)?$/.test(row.url)) continue;
+    const q = /\b(240|360|480|540|720|1080|1440|2160)p\b/i.exec(String(row.quality || ''));
+    const headers = {Referer:site+'/'};
+    if (page.userAgent) headers['User-Agent'] = page.userAgent;
+    rows.push({url:row.url,quality:q ? q[1]+'p' : 'Auto',headers,subServer:'Juniper'});
+    if (rows.length === 6) break;
   }
   return rows;
 }
 
-// A master playlist can return 200 while its video playlists have expired.
-// Only check child playlists served by the same HTTPS origin. Do not forward
-// player headers to unrelated hosts or detach audio from a video-only stream.
+function locate({id,tv,s,e}) {
+    return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
+  }
+// Check alternative HLS qualities without sending requests or player headers
+// to a different host. Relative child URLs use the master's own directory.
 function childPlaylist(base, uri) {
   if (!uri || /[\\\s#]/.test(uri) || uri.startsWith('//')) return null;
-  const origin = 'https://api.latestmovies.net';
+  const origin = base.slice(0,base.indexOf('/',8));
   const clean = base.split(/[?#]/)[0];
-  if (!clean.startsWith(origin + '/')) return null;
   const url = uri.startsWith('/') ? origin + uri :
     /^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : clean.slice(0,clean.lastIndexOf('/')+1) + uri;
-  return url.startsWith(origin+'/') && isMediaLink(url) && url !== base ? url : null;
+  if (!url.startsWith(origin + '/') || !isMediaLink(url) || url === base) return null;
+  // Never mistake a segment, binary file, or page for a child manifest.
+  if (/\.(?:m4s|mp4|webm|mkv|ts|aac|mp3|html?|png|js|jpg)(?:\?|$)/i.test(url)) return null;
+  return url;
 }
 
 function fullMediaPlaylist(text) {
-  return /^#EXTM3U[\r\n]/.test(text) && /^#EXTINF:\s*[\d.]+[^\r\n]*[\r\n]+(?:#[^\r\n]*[\r\n]+)*[^#\s]/m.test(text) &&
-    !/^#EXT-X-(?:I-FRAMES-ONLY|STREAM-INF:|(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity"))/mi.test(text);
+  if (!/^#EXTM3U[\r\n]/.test(text) || /<(?:!doctype|html|body|script)\b/i.test(text) ||
+      /^#EXT-X-(?:I-FRAMES-ONLY|STREAM-INF:|(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity"))/mi.test(text)) return false;
+  const part = /^#EXTINF:\s*\d+(?:\.\d+)?[^\r\n]*[\r\n]+(?:#[^\r\n]*[\r\n]+)*([^#\s][^\r\n]*)/m.exec(text);
+  if (!part) return false;
+  const segment = part[1].trim();
+  if (segment.startsWith('//') || /[<>\s\\]/.test(segment)) return false;
+  return !/^[a-z][a-z0-9+.-]*:/i.test(segment) || isMediaLink(segment);
 }
 
-async function checkFluxMaster(url,text,headers,denied) {
+async function checkHls(url,text,headers,denied) {
   if (!/^#EXT-X-STREAM-INF:/m.test(text)) return fullMediaPlaylist(text) ? {url} : null;
+  if (/<(?:!doctype|html|body|script)\b/i.test(text)) return null;
   const variants = [];
   const records = /^#EXT-X-STREAM-INF:([^\r\n]+)[\r\n]+([^#\s][^\r\n]*)/gm;
   let record;
@@ -78,27 +114,27 @@ async function checkFluxMaster(url,text,headers,denied) {
       variants.push({url:child,height:resolution ? Number(resolution[1]) : 0});
     }
   }
-  const origin = 'https://api.latestmovies.net';
+  if (!variants.length) return null;
+  const origin = url.slice(0,url.indexOf('/',8));
   for (const [index,variant] of variants.slice(0,3).entries()) {
     if (denied.has(origin)) return null;
-    const res = await fetch(variant.url,{method:'GET',redirect:'manual',headers});
+    let res;
+    try { res = await fetch(variant.url,{method:'GET',redirect:'manual',headers}); }
+    catch (_) { continue; }
     if ([401,403,429].includes(res.status)) {
       denied.add(origin);
       return null;
     }
     if (!res.ok || res.status !== 200 || (res.url && res.url !== variant.url)) continue;
-    if (!fullMediaPlaylist((await res.text()).trim())) continue;
-    // Keep adaptive playback and alternate audio/subtitles when the first
-    // rendition is healthy or separate tracks depend on the master.
+    try { if (!fullMediaPlaylist((await res.text()).trim())) continue; }
+    catch (_) { continue; }
+    // An isolated video rendition would lose the separate audio or subtitles.
     if (!index || /^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
     return {url:variant.url,quality:variant.height ? variant.height+'p' : 'Auto'};
   }
   return null;
 }
 
-function locate({id,tv,s,e}) {
-    return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
-  }
 // Host contract: QuickJS, fetch and Browser.resolve. Never return a player page as a video.
 const videoPath = /\.(m3u8|mpd|mp4|webm|mkv)$/i;
 const subtitlePath = /\.(vtt|srt|ass)$/i;
@@ -236,12 +272,10 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
-        if (item.subServer === 'Juniper' && typeof checkFluxMaster === 'function') {
-          const selection = await checkFluxMaster(url,text,headers,denied);
-          if (!selection) return null;
-          url = selection.url;
-          selectedQuality = selection.quality;
-        }
+        const selection = await checkHls(url,text,headers,denied);
+        if (!selection) return null;
+        url = selection.url;
+        selectedQuality = selection.quality;
       } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
                  /<ContentProtection\b/i.test(text)) return null;
     } else if (res.status === 405 || res.status === 501) {
@@ -410,7 +444,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     if (direct && page.finalUrl !== site + path) return [];
     const extra = direct ? fluxSources(page) : [];
     const players = extra.concat(playerSources(page));
-    const declared = direct && /\bconst\s+STREAMS\s*=/.test(page.html || '');
+    const declared = direct && Array.isArray(page.fluxRows);
     for (const item of declared ? extra : players.concat(media)) {
       const ext = mediaFormat(item);
       if (!ext) continue;

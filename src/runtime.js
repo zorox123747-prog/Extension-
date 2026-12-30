@@ -135,12 +135,10 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
-        if (item.subServer === 'Juniper' && typeof checkFluxMaster === 'function') {
-          const selection = await checkFluxMaster(url,text,headers,denied);
-          if (!selection) return null;
-          url = selection.url;
-          selectedQuality = selection.quality;
-        }
+        const selection = await checkHls(url,text,headers,denied);
+        if (!selection) return null;
+        url = selection.url;
+        selectedQuality = selection.quality;
       } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
                  /<ContentProtection\b/i.test(text)) return null;
     } else if (res.status === 405 || res.status === 501) {
@@ -309,7 +307,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     if (direct && page.finalUrl !== site + path) return [];
     const extra = direct ? fluxSources(page) : [];
     const players = extra.concat(playerSources(page));
-    const declared = direct && /\bconst\s+STREAMS\s*=/.test(page.html || '');
+    const declared = direct && Array.isArray(page.fluxRows);
     for (const item of declared ? extra : players.concat(media)) {
       const ext = mediaFormat(item);
       if (!ext) continue;

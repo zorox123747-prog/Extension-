@@ -19,7 +19,7 @@ const paths = {
 const movie = [42,'movie',null,null,{title:'Red Kite',year:2024}];
 const show = [42,'tv',2,9,movie[4]];
 const master = 'https://media.example.org/hls/master.m3u8?exp=123';
-const stream = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nindex.m3u8';
+const stream = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nclip.ts\n#EXT-X-ENDLIST';
 const caption = {url:'https://cdn.example.org/en.vtt',lang:'en'};
 const headers = {Cookie:'private', 'User-Agent':'test', Referer:'https://player.example.org/secret?id=4', Authorization:'private'};
 const cards = '<div class="poster"><a href="https://apexmovies.net/red-kite/"><span class="poster-title">Red Kite</span><span class="poster-year">2024</span></a></div>';
@@ -489,4 +489,86 @@ test('LatestMovies stops if a declared video is blocked',async()=>{
   const {requests,visits,result}=await run('latestmovies',movie,{document,reply:{ok:false,status:403}});
   assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
   assert.deepEqual([visits,result],[[],[]]);
+});
+
+const engTrack = {url:'https://cache.vdrk.site/v3/example/en-1.vtt',lang:'en'};
+function currentFlux(input) {
+  return async url=>({url,ok:true,status:200,
+    text:async()=>'<script>window.__FLUX='+JSON.stringify(input)+';</script>'});
+}
+test('LatestMovies reads current movie and TV lists without evaluating the page or forwarding private state',async()=>{
+  for (const args of [movie,show]) {
+    const document=currentFlux({streams:[juniper],isTv:args===show,proof:'private-test',subs:[
+      {...engTrack,headers:{Cookie:'private-test'}},engTrack,{url:'https://other.example.org/en.vtt',lang:'en'}
+    ]});
+    const {requests,visits,result}=await run('latestmovies',args,{document,noBrowser:true,reply:{text:async()=>mediaPlaylist}});
+    assert.equal(visits.length,0);
+    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+    assert.equal(result[0].url,fluxUrl);
+    assert.deepEqual(result[0].subtitles,[{url:engTrack.url,language:'en',headers:{}}]);
+    assert.ok(!JSON.stringify([result,requests]).includes('private-test'));
+  }
+});
+test('LatestMovies fails closed on ambiguous, malformed and mismatched current player lists', async()=>{
+  for (const document of [
+    currentFlux({isTv:true,streams:[juniper]}),
+    currentFlux({isTv:false,streams:[juniper],adult:true}),
+    currentFlux({isTv:false,streams:[{...juniper,url:master}]}),
+    currentFlux({isTv:false,streams:[]}),
+    ...['<script>window.__FLUX=run();</script>','<script>window.__FLUX={};</script>'+fluxPage().html]
+      .map(html=>async url=>({ok:true,url,status:200,text:async()=>html}))
+  ]) {
+    const {requests,result,visits}=await run('latestmovies',movie,{document});
+    assert.deepEqual([requests,result,visits],[[],[],[]]);
+  }
+});
+for (const {id,name} of scrapers) {
+  test(name+' switches to a valid muxed playlist after a network failure and rejects dead hosts',async()=>{
+    for (const failure of ['disconnect',404,403,429,'html','bad']) {
+      const probe=async (opts,url)=>{
+        if (url===master) return hlsReply(hlsMaster);
+        if (url.endsWith('low.m3u8')) return hlsReply(mediaPlaylist);
+        if (failure==='disconnect') throw new Error('Network closed');
+        if (failure==='html') return hlsReply('<html>Unavailable</html>');
+        if (failure==='bad') return hlsReply('#EXTM3U\n#EXTINF:2.0,\n<html>Login</html>');
+        return {status:failure,ok:false};
+      };
+      const {requests,result}=await run(id,movie,{probe});
+      if (failure===403 || failure===429) {
+        assert.equal(requests.length,2);
+        assert.deepEqual(result,[]);
+      } else {
+        assert.deepEqual(result.map(x=>[x.url,x.quality]),[['https://media.example.org/hls/low.m3u8','480p']]);
+      }
+    }
+  });
+}
+test('Video quality checks do not send headers to other hosts or accept malformed audio playlists',async()=>{
+  for (const line of [
+    'BANDWIDTH=2,RESOLUTION=800x400\nhttps://other.example.org/foreign.m3u8',
+    'BANDWIDTH=2,RESOLUTION=800x400\n//other.example.org/foreign.m3u8',
+    'CODECS="mp4a.40.2"\naudio.m3u8',
+    'BANDWIDTH=2,RESOLUTION=800x400\ninit.mp4'
+  ]) {
+    const {requests,result}=await run('bingeflix',movie,{reply:hlsReply('#EXTM3U\n#EXT-X-STREAM-INF:'+line)});
+    assert.deepEqual(requests.map(r=>r[0]),[master]);
+    assert.deepEqual(result,[]);
+  }
+});
+test('A single rendition without a resolution must also have a readable video playlist',async()=>{
+  for (const status of [200,404,503]) {
+    const probe=(opts,url)=>url===master
+      ? hlsReply('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nindex.m3u8')
+      : status===200 ? hlsReply(mediaPlaylist) : {status,ok:false};
+    const {requests,result}=await run('waves',movie,{probe});
+    assert.deepEqual(requests.map(r=>r[0]),[master,'https://media.example.org/hls/index.m3u8']);
+    assert.equal(result.length,status===200 ? 1 : 0);
+  }
+});
+test('An HLS response with no media segment cannot start the player',async()=>{
+  for (const segment of ['javascript:alert(1)','file:///bad.ts','<html>Failed</html>','https://localhost/bad.ts']) {
+    const reply=hlsReply('#EXTM3U\n#EXTINF:1,\n'+segment);
+    const {result}=await run('reels',movie,{reply});
+    assert.deepEqual(result,[]);
+  }
 });
