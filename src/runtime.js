@@ -64,8 +64,13 @@ function captions(page, media) {
 function mediaFormat(item) {
   if (!item || item.isSubtitles || !isMediaLink(item.url)) return null;
   const path = item.url.split(/[?#]/)[0];
+  // A fragmented MP4 initialization segment isn't a playable movie.
+  if (/\/(?:init|initialization)(?:[_.-][^/]*)?\.mp4$/i.test(path)) return null;
   const ext = path.match(videoPath);
   if (ext) return ext[1].toLowerCase();
+  // Android's resolver can return an HLS manifest as an untyped URL.
+  // probe() still checks the actual playlist before exposing it to playback.
+  if (/\/(?:master|playlist|index)\.txt$/i.test(path)) return 'm3u8';
   if (/\.(?:ts|m4s|vtt|srt|ass|aac|mp3|html?|js|css|webp|png|jpg)$/i.test(path)) return null;
   const mime = String(item.mimeType || '').split(';')[0].trim().toLowerCase();
   if (/^(?:application|audio)\/(?:x-|vnd\.apple\.)?mpegurl$/.test(mime)) return 'm3u8';
@@ -89,11 +94,23 @@ function validFile(res, partial) {
 
 async function probe(item, ext, title, subtitles) {
   try {
-    const url = item.url, headers = safeHeaders(item.headers);
-    const path = url.split(/[?#]/)[0];
+    let url = item.url;
+    const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
-    let res = await fetch(url, {method:playlist ? 'GET':'HEAD', redirect:'manual', headers});
+    const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
+    let res = await fetch(url,options);
     if (res.url && res.url !== url) return null;
+    if ([301,302,307,308].includes(res.status)) {
+      // One same-origin canonical redirect only. No cross-site header forwarding.
+      const origin = url.slice(0,url.indexOf('/',8));
+      const location = res.headers.get('location') || '';
+      const next = /^\/[^/]/.test(location) ? origin + location : location;
+      if (!next.startsWith(origin + '/') || !isMediaLink(next) || next === url) return null;
+      url = next;
+      res = await fetch(url,options);
+      if (res.url && res.url !== url) return null;
+    }
+    const path = url.split(/[?#]/)[0];
     if (playlist) {
       if (!res.ok || res.status !== 200) return null;
       const text = (await res.text()).trim();
@@ -115,15 +132,34 @@ async function probe(item, ext, title, subtitles) {
   } catch (_) { return null; }
 }
 
+// currentSrc is a DOM property, so it may be missing from outerHTML.
+// Read only a single ordinary movie player on the title page.
+function activePlayer() {
+  const list = document.querySelectorAll('video');
+  if (list.length !== 1) return '';
+  const video = list[0];
+  if (video.hidden || video.loop || !video.currentSrc || video.error ||
+      video.closest('[hidden],[aria-hidden="true"]') ||
+      /trailer|promo|preview|teaser/i.test(video.className + ' ' + video.id + ' ' + video.getAttribute('aria-label'))) return '';
+  return encodeURIComponent(video.currentSrc);
+}
+
 // Some native video elements expose a source before issuing any media requests.
 // Only consider the one visible player. Never treat trailer cards or an iframe as a file.
 function playerSources(page) {
-  const html = String(page.html || '').replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
+  if (!page.html || !/<video\b/i.test(page.html)) return [];
+  const html = String(page.html).replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
   const players = html.match(/<video\b[^>]*>[\s\S]*?<\/video>/gi) || [];
   if (players.length !== 1) return [];
   const tags = players[0].match(/<(?:video|source)\b[^>]*>/gi) || [];
   if (!tags.length || /\b(?:trailer|preview|promo|teaser|hidden|loop)\b/i.test(tags[0])) return [];
   const list = [];
+  if (typeof page.jsResult === 'string' && page.jsResult.length <= 24576) {
+    try {
+      const url = decodeURIComponent(page.jsResult);
+      if (isMediaLink(url,videoPath)) list.push({url,headers:{Referer:site+'/'}});
+    } catch (_) { /* Keep checking declared sources. */ }
+  }
   for (const tag of tags) {
     const src = /\ssrc\s*=\s*["']([^"']+)["']/i.exec(tag);
     if (!src) continue;
@@ -133,6 +169,31 @@ function playerSources(page) {
     if (isMediaLink(url)) list.push({url,mimeType:type && type[1],headers:{Referer:site+'/'}});
   }
   return list;
+}
+
+// Preserve fast alternate qualities, but never let a stalled mirror consume
+// the host's entire plugin deadline after a usable stream is available.
+function collectStreams(requests) {
+  if (!requests.length) return Promise.resolve([]);
+  return new Promise(resolve => {
+    const ready = [];
+    let left = requests.length, timer, finished = false;
+    function finish() {
+      if (finished) return;
+      finished = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(ready.filter(Boolean));
+    }
+    requests.forEach((request,index) => request.then(stream => {
+      if (finished) return;
+      ready[index] = stream;
+      if (!--left) finish();
+      else if (stream && timer === undefined) {
+        if (typeof setTimeout === 'function') timer = setTimeout(finish,120);
+        else Promise.resolve().then(finish);
+      }
+    }));
+  });
 }
 
 // Yggdrasil can retain the IMDb ID when TMDB mapping isn't configured.
@@ -165,6 +226,11 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const s = String(season), e = String(episode);
     if (tv && (!/^[1-9]\d{0,3}$/.test(s) || !/^[1-9]\d{0,5}$/.test(e))) return [];
     let id = String(tmdbId || args.tmdbId || args.id || args.imdbId || '').trim().replace(/^(?:tmdb|imdb)[:\/]/i,'');
+    const typed = /^(movie|tv|series)[:/](.+)$/i.exec(id);
+    if (typed) {
+      if ((typed[1].toLowerCase() === 'movie') === tv) return [];
+      id = typed[2];
+    }
     if (tv && id.endsWith(':' + s + ':' + e)) id = id.slice(0, -(s.length + e.length + 2));
     let title = String(args.title || args.originalTitle || '').trim().slice(0,200);
     let year = /^\d{4}$/.test(String(args.year)) ? String(args.year) : '';
@@ -194,22 +260,29 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     if (!path) return [];
     const page = await render(path, {
       timeoutMs:9800, extraDelayAfterLoadMs:6000, autoClickPlaySelectors:provider.click,
+      evaluateJsAfterLoad:'(' + activePlayer.toString() + ')()',
       // 1Waves preloads a screen-sharing demo before its player has initialized.
       stopOnFirstMediaMatch:site !== 'https://www.1waves.gd',
       urlSniffRegex:site === 'https://www.1waves.gd' ? '\\.(?:m3u8|mpd|mp4|mkv)(?:[?#]|$)' : '\\.(?:m3u8|mpd|mp4|mkv|webm)(?:[?#]|$)'
     });
     if (!page) return [];
     const media = (page.sniffedMedia || []).concat((page.sniffedUrls || []).map(url => ({url})));
-    if (!media.some(mediaFormat)) media.push(...playerSources(page));
-    const subtitles = captions(page,media), seen = new Set(), pending = [];
-    for (const item of media) {
+    const subtitles = captions(page,media), candidates = new Map();
+    // A bad network candidate (for example, a dead preloaded playlist)
+    // must not suppress the actual player. Retain its original headers when
+    // Android also captured that same URL.
+    const players = playerSources(page);
+    for (const item of players.concat(media)) {
       const ext = mediaFormat(item);
-      if (!ext || seen.has(item.url)) continue;
-      seen.add(item.url);
-      pending.push(probe(item,ext,title,subtitles));
-      if (pending.length === 3) break;
+      if (!ext) continue;
+      const prev = candidates.get(item.url);
+      if (!prev || (item.headers && !prev.network)) {
+        candidates.set(item.url,{item,ext,network:!players.includes(item)});
+      }
     }
-    return (await Promise.all(pending)).filter(Boolean);
+    const pending = Array.from(candidates.values()).slice(0,3)
+      .map(({item,ext}) => probe(item,ext,title,subtitles));
+    return collectStreams(pending);
   } catch (_) {
     // A broken provider should not interrupt results from other providers.
     return [];

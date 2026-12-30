@@ -58,7 +58,7 @@ const routes = [
     return tv ? '/watch/tv/' + id + '/' + s + '/' + e : '/watch/movie/' + id;
   }]
 ];
-const version = '0.1.3';
+const version = '0.2.2';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [
@@ -78,5 +78,5 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
       '. Uses the app’s background browser. Playback unverified.'};
 });
 writeFileSync('manifest.json',JSON.stringify({
-  name:'Yggdrasil · Experimental providers', author:'0kaarun', version:'0.2.1', scrapers
+  name:'Yggdrasil · Experimental providers', author:'0kaarun', version, scrapers
 },null,2)+'\n');

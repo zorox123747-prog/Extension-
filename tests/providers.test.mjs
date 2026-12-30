@@ -29,7 +29,7 @@ const play = '<a href="/play/other">Trailer</a><a href="/play/example"><svg></sv
 async function run(id,args=movie,options={}) {
   const requests=[], visits=[];
   const context = {
-    module:{exports:{}}, TMDB_API_KEY:options.cached ? "fixture" : "",
+    setTimeout,clearTimeout,module:{exports:{}}, TMDB_API_KEY:options.cached ? "fixture" : "",
     Browser: {async resolve(params) {
       visits.push(params.url);
       if (params.urlSniffRegex) {
@@ -42,7 +42,10 @@ async function run(id,args=movie,options={}) {
       }
       if (params.url.includes('/details/')) return {html:options.play ?? play};
       if (params.url.includes('/en/search')) return {html:options.row ?? row};
-      return {finalUrl:params.url, sniffedMedia:[{url:master,headers}],
+      const jsResult = options.videos ? vm.runInNewContext(params.evaluateJsAfterLoad,{
+        document:{querySelectorAll:()=>options.videos}
+      }) : undefined;
+      return {finalUrl:params.url, jsResult, sniffedMedia:[{url:master,headers}],
         sniffedUrls:[master,caption.url],sniffedSubtitles:[caption], ...options.page};
     }},
     fetch:async (url,init) => {
@@ -57,7 +60,7 @@ async function run(id,args=movie,options={}) {
       };
       if (url.startsWith('https://apexmovies.net/?s=')) return {ok:true,text:async()=>options.cards ?? cards};
       requests.push([url,init]);
-      if (options.probe) return options.probe(init);
+      if (options.probe) return options.probe(init,url);
       if (options.fail) throw Error('offline');
       return {ok:true,status:200,headers:{get:()=>null},text:async()=>stream,...options.reply};
     }
@@ -255,5 +258,63 @@ test('follow just the matching Cinemeta live redirect once',async()=>{
     const {result}=await run('reels',['tt1234567','movie'],{catalog});
     assert.equal(count,valid?2:1);
     assert.equal(result.length,valid?1:0);
+  }
+});
+
+test('a timed-out mirror and initialization segments cannot hide the active movie', {timeout:1500},async()=>{
+  const stalled = 'https://cdn.example.org/old.m3u8';
+  const page = {html:'<video controls></video>',sniffedMedia:[],
+    sniffedUrls:[stalled,'https://cdn.example.org/init.mp4','https://cdn.example.org/init-480p.mp4']};
+  const videos = [{currentSrc:master,closest:()=>null,getAttribute:()=>null}];
+  const probe = (init,url) => url===stalled ? new Promise(()=>{}) : {ok:true,status:200,text:async()=>stream};
+  const {requests,result} = await run('aether',movie,{page,videos,probe});
+  assert.deepEqual(requests.map(r=>r[0]),[master,stalled]);
+  assert.deepEqual(result.map(r=>r.url),[master]);
+});
+
+test('currentSrc ignores previews, multiple players, hidden video, object URLs and errors',async()=>{
+  const page = {html:'<video controls></video>',sniffedUrls:[],sniffedMedia:[]};
+  const video = {currentSrc:master,closest:()=>null,getAttribute:()=>null};
+  for(const change of [{loop:true},{hidden:true},{className:'trailer'},{currentSrc:'blob:local'},{error:{}},{closest:()=>true}]) {
+    assert.equal((await run('waves',movie,{page,videos:[{...video,...change}]})).requests.length,0);
+  }
+  assert.equal((await run('waves',movie,{page,videos:[video,video]})).requests.length,0);
+});
+test('all ten providers keep the real player URL when stale requests fail',async()=>{
+  for(const {id} of scrapers) {
+    const page={html:'<video src="'+master+'"></video>',sniffedMedia:[],sniffedUrls:[
+      'https://cdn.example.org/dead1.m3u8','https://cdn.example.org/dead2.m3u8','https://cdn.example.org/dead3.m3u8']};
+    const probe=async (init,url)=>url===master?{ok:true,status:200,text:async()=>stream}:{ok:false,status:404};
+    const {result,requests}=await run(id,movie,{page,probe});
+    assert.deepEqual(result.map(r=>r.url),[master],id);
+    assert.equal(requests.length,3);
+  }
+});
+test('checked HLS text playlists work without treating HTML as video',async()=>{
+  const page={sniffedMedia:[],sniffedUrls:['https://cdn.example.org/master.txt','https://cdn.example.org/readme.txt']};
+  const {requests,result}=await run('reels',movie,{page});
+  assert.equal(requests.length,1);
+  assert.equal(result[0].format,'m3u8');
+  assert.equal((await run('reels',movie,{page,reply:{text:async()=>'<html>blocked</html>'}})).result.length,0);
+});
+test('follow at most one same-origin media redirect, never an untrusted host',async()=>{
+  const target='https://media.example.org/canonical/movie.m3u8';
+  for (const location of ['/canonical/movie.m3u8',target,'//other.example.org/v.mp4','https://media.example.org.attacker.org/video.mp4','/ads/test.m3u8','/loop.m3u8']) {
+    const probe=(init,url)=>url===target?{url,status:200,ok:true,text:async()=>stream}:
+      {url,status:302,ok:false,headers:{get:()=>location}};
+    const {requests,result}=await run('koddo',movie,{probe});
+    const good=location===target||location.startsWith('/canonical/');
+    assert.deepEqual(result.map(r=>r.url),good?[target]:[]);
+    assert.equal(requests.length,good||location==='/loop.m3u8'?2:1);
+  }
+});
+test('typed movie and episode IDs cannot be mixed',async()=>{
+  for (const {id} of scrapers) {
+    assert.equal((await run(id,['tmdb:movie:42',...movie.slice(1)])).result.length,1,id);
+    assert.equal((await run(id,['tmdb:tv:42',...movie.slice(1)])).visits.length,0,id);
+    if(paths[id][1]) {
+      assert.equal((await run(id,['tmdb:tv:42:2:9',...show.slice(1)])).result.length,1,id);
+      assert.equal((await run(id,['tmdb:movie:42',...show.slice(1)])).visits.length,0,id);
+    }
   }
 });

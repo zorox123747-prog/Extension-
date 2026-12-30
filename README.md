@@ -25,6 +25,12 @@ Each provider uses the host's background browser to load the selected page. The 
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.2.2
+
+This release includes only the ten providers above. Choose **Sync saved repositories** to update their scripts. Sync leaves old installations in place. If you installed the extra provider from 0.2.0, open **Scrapers** and uninstall that entry individually.
+
+The scripts now check the selected video on a single-player page even when a stale network request arrived first. After the first link passes validation, they allow 120 ms for additional qualities before returning. That interval starts after a successful check. It does not limit the time the website takes to load. The scripts also recognize typed catalog IDs, validate text-based HLS playlists and follow one media redirect on the same HTTPS origin. Site verification, sign-in requirements and outages still affect availability.
+
 ### Version 0.1.3
 
 Yggdrasil can pass an IMDb ID through unchanged, especially when its TMDB mapping is unavailable. Title-based providers can now search by title and year without that conversion. When a provider needs the numeric ID or missing metadata, it requests a matching movie or series record from Cinemeta. That service receives the IMDb ID and network request. No extra request is needed for ordinary TMDB IDs.
@@ -42,7 +48,8 @@ The manifest and scripts passed local Yggdrasil core validation. QuickJS checks 
 | SweetFox, Koddo, LatestMovies | The players encountered verification screens. |
 | CineJoy, CineWave | Site resources returned 503 or the embedded player returned 403. |
 | 1Waves | A timeout or a redirect away from the movie page. |
-| ApexMovies, BingeFlix, 7Reels | Loaded player frames but no usable media response. |
+| ApexMovies, BingeFlix | Loaded player frames but no usable media response. |
+| 7Reels | The embedded player reported that its frame could not run in the site's sandbox. |
 | Aether | The player appeared without a verified stream before timeout. |
 
 These tests blocked downloads, non-read requests and some third-party resources. Results may differ on a phone. Never treat a failed test as confirmation that a site is permanently down.
