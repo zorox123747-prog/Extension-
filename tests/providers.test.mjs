@@ -439,6 +439,15 @@ test('CineWave only follows an unambiguous movie action',async()=>{
   assert.equal((await run('cinewave',movie,{play:link})).result.length,1);
   assert.equal((await run('cinewave',movie,{play:link+link.replace('example','wrong')})).result.length,0);
 });
+test('1Waves uses the canonical apostrophe spelling for movies and episodes',async()=>{
+  for (const title of ["Harry Potter and the Philosopher's Stone", "Harry Potter and the Philosopher’s Stone"]) {
+    const {visits}=await run('waves',[671,'movie',null,null,{title,year:2001}]);
+    assert.equal(visits[0],'https://www.1waves.gd/movies/671-harry-potter-and-the-philosophers-stone?streaming=true');
+  }
+  const {visits}=await run('waves',[42,'tv',2,9,{title:"It's a Show",year:2024}]);
+  assert.equal(visits[0],'https://www.1waves.gd/tv/42-its-a-show?streaming=true&season=2&episode=9');
+});
+
 test('1Waves accepts canonical slugs only for the same ID in watch mode',async()=>{
   const args = [42,'movie',null,null,{title:'കഥ',originalTitle:'Red Kite',year:2024}];
   const canonical='https://www.1waves.gd/movies/42-original?streaming=true';

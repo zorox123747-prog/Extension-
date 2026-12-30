@@ -6,7 +6,7 @@ process.chdir(fileURLToPath(new URL('.', import.meta.url)));
 const routes = [
   ['waves','1Waves','www.1waves.gd',true, function locate({id,tv,s,e,title,originalTitle}) {
     const slugFor = value => value.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g,'')
-      .replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+      .replace(/['’‘]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
     const slug = slugFor(title) || slugFor(originalTitle);
     return (tv ? '/tv/' : '/movies/') + id + '-' + (slug || (tv ? 'show':'movie')) +
       '?streaming=true' + (tv ? '&season=' + s + '&episode=' + e : '');
@@ -66,7 +66,7 @@ const routes = [
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }]
 ];
-const version = '0.2.8';
+const version = '0.2.9';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [
@@ -82,7 +82,7 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
     readFileSync('src/runtime.js','utf8')
   ].join('\n');
   writeFileSync(filename,code);
-  return {id, name, version, filename, enabled:false, hasSettings:false,
+  return {id, name, version:id === 'waves' ? version : '0.2.8', filename, enabled:false, hasSettings:false,
     supportedTypes:tv ? ['movie','tv'] : ['movie'],
     description:'Switch on to test · ' + host + ' · ' + (tv?'Movies and TV episodes':'Movies') +
       (id==='latestmovies' ? '. Reads the player document directly. Playback unverified.' :

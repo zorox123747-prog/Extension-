@@ -36,7 +36,7 @@ async function movieIdentity(id) {
 
 function locate({id,tv,s,e,title,originalTitle}) {
     const slugFor = value => value.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g,'')
-      .replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+      .replace(/['’‘]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
     const slug = slugFor(title) || slugFor(originalTitle);
     return (tv ? '/tv/' : '/movies/') + id + '-' + (slug || (tv ? 'show':'movie')) +
       '?streaming=true' + (tv ? '&season=' + s + '&episode=' + e : '');

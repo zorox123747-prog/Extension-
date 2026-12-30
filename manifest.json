@@ -1,12 +1,12 @@
 {
   "name": "Yggdrasil · Experimental providers",
   "author": "0kaarun",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "scrapers": [
     {
       "id": "waves",
       "name": "1Waves",
-      "version": "0.2.8",
+      "version": "0.2.9",
       "filename": "providers/waves.js",
       "enabled": false,
       "hasSettings": false,
