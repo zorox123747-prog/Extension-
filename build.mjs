@@ -4,9 +4,10 @@ import {fileURLToPath} from 'node:url';
 process.chdir(fileURLToPath(new URL('.', import.meta.url)));
 
 const routes = [
-  ['waves','1Waves','www.1waves.gd',true, function locate({id,tv,s,e,title}) {
-    const slug = title.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g,'')
+  ['waves','1Waves','www.1waves.gd',true, function locate({id,tv,s,e,title,originalTitle}) {
+    const slugFor = value => value.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g,'')
       .replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+    const slug = slugFor(title) || slugFor(originalTitle);
     return (tv ? '/tv/' : '/movies/') + id + '-' + (slug || (tv ? 'show':'movie')) +
       '?streaming=true' + (tv ? '&season=' + s + '&episode=' + e : '');
   }],
@@ -25,7 +26,7 @@ const routes = [
     const response = await fetch(site + '/?s=' + encodeURIComponent(title), {redirect:'manual'});
     if (!response.ok) return null;
     return cardPath(await response.text(), title, year,
-      /<div class="poster">\s*<a href="https:\/\/apexmovies\.net(\/[a-z0-9_-]+\/)"[^>]*>([\s\S]*?)<\/a>/gi,
+      /<div\b[^>]*\sclass=["']poster["'][^>]*>\s*<a\b[^>]*\shref=["'](?:https:\/\/apexmovies\.net)?(\/[a-z0-9_-]+\/)["'][^>]*>([\s\S]*?)<\/a>/gi,
       'poster-title','poster-year');
   },'cards'],
   ['bingeflix','BingeFlix','bingeflix.tv',true, function locate({id,tv,s,e}) {
@@ -38,27 +39,34 @@ const routes = [
     const page = await render('/details/movie/' + id, {waitForSelector:'a[href^="/play/"]',timeoutMs:6700});
     if (!page) return null;
     // Use only the movie's own play link. Related cards can point to different titles.
-    const links = /<a\b[^>]*\bhref="(\/play\/[a-zA-Z0-9%_+=.-]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-    let m;
+    const links = /<a\b[^>]*\shref=["'](\/play\/[a-zA-Z0-9%_+=.-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let m, chosen;
     while ((m = links.exec(page.html))) {
-      if (/^\s*play now\s*$/i.test(m[2].replace(/<[^>]+>/g,''))) return m[1];
+      if (!/^\s*play\s+now\s*$/i.test(m[2].replace(/<[^>]+>|&nbsp;/gi,' '))) continue;
+      if (chosen && chosen !== m[1]) return null;
+      chosen = m[1];
     }
-    return null;
+    return chosen || null;
   }],
   ['koddo','Koddo','koddo.to',false, async function locate({title,year}) {
     if (!title || !year) return null;
     // A plain HTTP request gets the trending list before the search has run.
-    const page = await render('/en/search?q=' + encodeURIComponent(title), {waitForText:title, timeoutMs:6800});
+    // The heading already contains the query while the results are empty.
+    // Wait for the actual movie row, then verify title AND year below.
+    const label = title.replace(/["\\\x00-\x1f\x7f]/g,c=>'\\'+c.charCodeAt(0).toString(16)+' ');
+    const page = await render('/en/search?q=' + encodeURIComponent(title), {
+      waitForSelector:'a.searchRow[href^="/en/watch-movie/"][aria-label="'+label+'" i]', timeoutMs:8500
+    });
     if (!page) return null;
     return cardPath(page.html,title,year,
-      /<a\b[^>]*\bhref="(\/en\/watch-movie\/[a-z0-9_-]+)"[^>]*>([\s\S]*?)<\/a>/gi,
+      /<a\b[^>]*\shref=["'](\/en\/watch-movie\/[a-z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi,
       'searchRowName','searchRowYear');
   },'cards'],
   ['latestmovies','LatestMovies','latestmovies.net',true, function locate({id,tv,s,e}) {
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }]
 ];
-const version = '0.2.3';
+const version = '0.2.4';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [

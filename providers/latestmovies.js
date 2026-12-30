@@ -28,6 +28,57 @@ function fluxSources(page) {
   return rows;
 }
 
+// A master playlist can return 200 while its video playlists have expired.
+// Only check child playlists served by the same HTTPS origin. Do not forward
+// player headers to unrelated hosts or detach audio from a video-only stream.
+function childPlaylist(base, uri) {
+  if (!uri || /[\\\s#]/.test(uri) || uri.startsWith('//')) return null;
+  const origin = 'https://api.latestmovies.net';
+  const clean = base.split(/[?#]/)[0];
+  if (!clean.startsWith(origin + '/')) return null;
+  const url = uri.startsWith('/') ? origin + uri :
+    /^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : clean.slice(0,clean.lastIndexOf('/')+1) + uri;
+  return url.startsWith(origin+'/') && isMediaLink(url) && url !== base ? url : null;
+}
+
+function fullMediaPlaylist(text) {
+  return /^#EXTM3U[\r\n]/.test(text) && /^#EXTINF:\s*[\d.]+[^\r\n]*[\r\n]+(?:#[^\r\n]*[\r\n]+)*[^#\s]/m.test(text) &&
+    !/^#EXT-X-(?:I-FRAMES-ONLY|STREAM-INF:|(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity"))/mi.test(text);
+}
+
+async function checkFluxMaster(url,text,headers,denied) {
+  if (!/^#EXT-X-STREAM-INF:/m.test(text)) return fullMediaPlaylist(text) ? {url} : null;
+  const variants = [];
+  const records = /^#EXT-X-STREAM-INF:([^\r\n]+)[\r\n]+([^#\s][^\r\n]*)/gm;
+  let record;
+  while ((record=records.exec(text)) && variants.length < 12) {
+    const attrs = record[1];
+    const resolution = /\bRESOLUTION=\d+x(\d+)/i.exec(attrs);
+    const codecs = /\bCODECS="([^"]+)"/i.exec(attrs);
+    if (!resolution && codecs && codecs[1].split(',').every(c=>/^\s*(mp4a|opus|ac-3|ec-3)/i.test(c))) continue;
+    const child = childPlaylist(url,record[2].trim());
+    if (child && !variants.some(v=>v.url===child)) {
+      variants.push({url:child,height:resolution ? Number(resolution[1]) : 0});
+    }
+  }
+  const origin = 'https://api.latestmovies.net';
+  for (const [index,variant] of variants.slice(0,3).entries()) {
+    if (denied.has(origin)) return null;
+    const res = await fetch(variant.url,{method:'GET',redirect:'manual',headers});
+    if ([401,403,429].includes(res.status)) {
+      denied.add(origin);
+      return null;
+    }
+    if (!res.ok || res.status !== 200 || (res.url && res.url !== variant.url)) continue;
+    if (!fullMediaPlaylist((await res.text()).trim())) continue;
+    // Keep adaptive playback and alternate audio/subtitles when the first
+    // rendition is healthy or separate tracks depend on the master.
+    if (!index || /^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    return {url:variant.url,quality:variant.height ? variant.height+'p' : 'Auto'};
+  }
+  return null;
+}
+
 function locate({id,tv,s,e}) {
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }
@@ -53,12 +104,22 @@ async function render(path, options) {
   if (!page || page.error) return null;
   const current = page.finalUrl || target;
   const key = u => u.split('?')[0].replace(/\/$/,'');
-  if (key(current) !== key(target)) return null;
-  // Some sites keep episodes on the same path and use just a query for selection.
-  const requested = target.match(/[?&](?:s|season|e|episode)=\d+/g) || [];
-  for (const part of requested) {
-    if (!current.split(/[?&#]/).slice(1).includes(part.slice(1))) return null;
+  if (key(current) !== key(target)) {
+    // 1Waves can canonicalize a localized slug. It must still be the same
+    // media type and numeric ID on the same site, in watch mode.
+    const identity = u => /^https:\/\/www\.1waves\.gd\/(movies|tv)\/(\d+)-[a-z0-9-]+$/i.exec(key(u));
+    const a = identity(target), b = identity(current);
+    if (!a || !b || a[1] !== b[1] || a[2] !== b[2] || !/[?&]streaming=true(?:&|$)/.test(current)) return null;
   }
+  // Match both query spellings used by the TV players. Do not accept
+  // missing or conflicting episode selectors after navigation.
+  for (const field of [/^(?:s|season)=/i,/^(?:e|episode)=/i]) {
+    const values = u => u.split(/[?&#]/).slice(1).filter(v=>field.test(v)).map(v=>v.split('=')[1]);
+    const expected = values(target), actual = values(current);
+    if (expected.length && (!actual.length || actual.some(v=>v !== expected[0]))) return null;
+  }
+  if (site === 'https://cinejoy.pk' && /<title[^>]*>\s*(?:50[0234]\b|service unavailable|bad gateway)/i.test(page.html || '')) return null;
+  if (site === 'https://aether.st' && page.jsResult === 'verification-required') return null;
   if (/<title[^>]*>\s*(?:Just a moment|Access denied|Attention Required|Sign in|Not found|404\b)/i.test(page.html || '')) return null;
   return page;
 }
@@ -127,7 +188,7 @@ function validFile(res, partial) {
 
 async function probe(item, ext, title, subtitles, denied) {
   try {
-    let url = item.url;
+    let url = item.url, selectedQuality;
     const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
     const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
@@ -158,6 +219,12 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
+        if (item.subServer === 'Juniper' && typeof checkFluxMaster === 'function') {
+          const selection = await checkFluxMaster(url,text,headers,denied);
+          if (!selection) return null;
+          url = selection.url;
+          selectedQuality = selection.quality;
+        }
       } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
                  /<ContentProtection\b/i.test(text)) return null;
     } else if (res.status === 405 || res.status === 501) {
@@ -168,13 +235,18 @@ async function probe(item, ext, title, subtitles, denied) {
     } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
     return {url, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
-      quality:height ? height[1] + 'p' : 'Auto', headers, subtitles};
+      quality:selectedQuality || (height ? height[1] + 'p' : 'Auto'), headers, subtitles};
   } catch (_) { return null; }
 }
 
 // currentSrc is a DOM property, so it may be missing from outerHTML.
 // Read only a single ordinary movie player on the title page.
 function activePlayer() {
+  if (typeof location !== 'undefined' && location.hostname === 'aether.st') {
+    for (const heading of document.querySelectorAll('h2')) {
+      if (heading.getClientRects().length && /^Are you a robot/i.test(heading.textContent.trim())) return 'verification-required';
+    }
+  }
   const list = document.querySelectorAll('video');
   if (list.length !== 1) return '';
   const video = list[0];
@@ -301,7 +373,8 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
       title = info.title;
       year = info.year;
     }
-    const path = await locate({id,tv,s,e,title,year});
+    const originalTitle = String(args.originalTitle || '').trim().slice(0,200);
+    const path = await locate({id,tv,s,e,title,year,originalTitle});
     if (!path) return [];
     const direct = typeof fluxSources === 'function';
     const page = await render(path, direct ? {
@@ -348,7 +421,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
         const label = labels.get(item.url);
         if (stream && label) {
           stream.subServer = label.subServer;
-          stream.quality = label.quality;
+          if (stream.url === item.url && label.quality !== 'Auto') stream.quality = label.quality;
         }
         return stream;
       }),queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget));

@@ -32,6 +32,7 @@ async function run(id,args=movie,options={}) {
     setTimeout,clearTimeout,module:{exports:{}}, TMDB_API_KEY:options.cached ? "fixture" : "",
     Browser: {async resolve(params) {
       visits.push(params.url);
+      if (options.onVisit) options.onVisit(params);
       if (params.urlSniffRegex) {
         const matcher=new RegExp(params.urlSniffRegex,'i');
         assert.ok(matcher.test(master));
@@ -319,6 +320,7 @@ test('typed movie and episode IDs cannot be mixed',async()=>{
   }
 });
 
+const mediaPlaylist = '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:5.0,\nchunk.ts\n#EXT-X-ENDLIST';
 const fluxUrl = 'https://api.latestmovies.net/stream/example_public_video.m3u8';
 const juniper = {label:'Juniper',type:'hls',quality:'720p',url:fluxUrl};
 function fluxPage(rows=[juniper]) {
@@ -327,7 +329,7 @@ function fluxPage(rows=[juniper]) {
 }
 test('LatestMovies reads public HLS at load and checks the playlist',async()=>{
   for (const args of [movie,show]) {
-    const options = {page:fluxPage()};
+    const options = {page:fluxPage(),reply:{text:async()=>mediaPlaylist}};
     const {result,requests}=await run('latestmovies',args,options);
     assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
     assert.equal(result[0].quality,'720p');
@@ -372,4 +374,78 @@ test('LatestMovies never promotes a listing to a stream when access is denied',a
   const {requests,result}=await run('latestmovies',movie,{page,probe:async()=>({ok:false,status:403})});
   assert.equal(requests.length,1);
   assert.deepEqual(result,[]);
+});
+
+const hlsMaster = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\nlow.m3u8';
+const hlsReply = text => ({status:200,ok:true,text:async()=>text});
+test('LatestMovies drops a dead muxed quality and keeps the resolution that responded',async()=>{
+  const probe = (opts,url)=>url===fluxUrl ? hlsReply(hlsMaster) :
+    url.endsWith('/high.m3u8') ? {status:404,ok:false} : hlsReply(mediaPlaylist);
+  const {result,requests}=await run('latestmovies',movie,{page:fluxPage(),probe});
+  assert.equal(requests.length,3);
+  assert.equal(result[0].url,'https://api.latestmovies.net/stream/low.m3u8');
+  assert.equal(result[0].quality,'480p');
+  assert.equal(result[0].subServer,'Juniper');
+});
+test('LatestMovies retains adaptive audio groups and stops on a denied media playlist',async()=>{
+  const grouped = hlsMaster.replaceAll('BANDWIDTH=', 'AUDIO="multilingual",BANDWIDTH=');
+  for (const status of [200,401,403,429,410]) {
+    const probe=(opts,url)=>url===fluxUrl ? hlsReply(grouped) :
+      status===200 || url.endsWith('low.m3u8') ? hlsReply(mediaPlaylist) : {status,ok:false};
+    const {result,requests}=await run('latestmovies',movie,{page:fluxPage(),probe});
+    assert.equal(requests.length,status===410?3:2);
+    if(status===200 || status===410) assert.equal(result[0].url,fluxUrl);
+    else assert.deepEqual(result,[]);
+  }
+});
+test('LatestMovies rejects audio-only, untrusted child URLs and HTML in place of video',async()=>{
+  for (const line of ['CODECS="mp4a.40.2"\naudio.m3u8','BANDWIDTH=4\nhttps://other.example.org/movie.m3u8',
+    'BANDWIDTH=4\n//other.example.org/movie.m3u8','BANDWIDTH=4\nchild.m3u8']) {
+    const probe=(opts,url)=>hlsReply(url===fluxUrl ? '#EXTM3U\n#EXT-X-STREAM-INF:'+line : '<html>Unavailable</html>');
+    const {requests,result}=await run('latestmovies',movie,{page:fluxPage(),probe});
+    assert.deepEqual(result,[]);
+    assert.ok(requests.every(([url])=>url.startsWith('https://api.latestmovies.net/')));
+  }
+});
+
+test('Koddo waits for a result row instead of matching the search heading',async()=>{
+  const observed=[];
+  const {result}=await run('koddo',movie,{onVisit:p=>observed.push(p)});
+  assert.equal(observed[0].waitForText,undefined);
+  assert.equal(observed[0].waitForSelector,'a.searchRow[href^="/en/watch-movie/"][aria-label="Red Kite" i]');
+  assert.equal(result.length,1);
+});
+test('ApexMovies accepts relative movie cards with extra attributes, never an external card',async()=>{
+  const html = cards.replace('https://apexmovies.net','').replace('<a href','<a tabindex="0" href')
+    .replace('<span class','<span title="title" class');
+  assert.equal((await run('apexmovies',movie,{cards:html})).result.length,1);
+  assert.equal((await run('apexmovies',movie,{cards:html.replace('/red-kite/','//other.example.org/')})).result.length,0);
+});
+test('CineWave only follows an unambiguous movie action',async()=>{
+  const link = "<a href='/play/example'><span>Play</span>&nbsp;Now</a>";
+  assert.equal((await run('cinewave',movie,{play:link})).result.length,1);
+  assert.equal((await run('cinewave',movie,{play:link+link.replace('example','wrong')})).result.length,0);
+});
+test('1Waves accepts canonical slugs only for the same ID in watch mode',async()=>{
+  const args = [42,'movie',null,null,{title:'കഥ',originalTitle:'Red Kite',year:2024}];
+  const canonical='https://www.1waves.gd/movies/42-original?streaming=true';
+  const {visits,result}=await run('waves',args,{page:{finalUrl:canonical}});
+  assert.equal(visits[0],'https://'+paths.waves[0]);
+  assert.equal(result.length,1);
+  for(const url of [canonical.replace('42','43'),canonical.replace('movies','tv'),canonical.split('?')[0]]) {
+    assert.deepEqual((await run('waves',args,{page:{finalUrl:url}})).result,[]);
+  }
+});
+test('SweetFox, 7Reels and BingeFlix preserve episode identity when query names change',async()=>{
+  for (const id of ['sweetfox','reels','bingeflix']) {
+    const {visits}=await run(id,show);
+    const normalized=visits[0].replace(/\?.*$/,'?episode=9&season=2');
+    assert.equal((await run(id,show,{page:{finalUrl:normalized}})).result.length,1,id);
+    assert.deepEqual((await run(id,show,{page:{finalUrl:normalized+'&s=3'}})).requests,[],id);
+    assert.deepEqual((await run(id,show,{page:{finalUrl:normalized+'&e=4'}})).requests,[],id);
+  }
+});
+test('Aether verification and CineJoy service failures never yield stray media',async()=>{
+  assert.deepEqual((await run('aether',movie,{page:{jsResult:'verification-required'}})).requests,[]);
+  assert.deepEqual((await run('cinejoy',movie,{page:{html:'<title>503 Service Unavailable</title>'}})).requests,[]);
 });

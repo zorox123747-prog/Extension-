@@ -40,7 +40,8 @@ function normalized(value) {
 
 function cardPath(html, title, year, cards, nameClass, yearClass) {
   const wanted = normalized(title);
-  const field = cls => new RegExp('<span class="' + cls + '">([\\s\\S]*?)</span>', 'i');
+  const field = cls => new RegExp('<span\\b[^>]*\\sclass=["\x27]' + cls +
+    '["\x27][^>]*>([\\s\\S]*?)</span>', 'i');
   const nameField = field(nameClass), yearField = field(yearClass);
   let match, found;
   while ((match = cards.exec(html))) {
@@ -59,7 +60,7 @@ async function locate({title,year}) {
     const response = await fetch(site + '/?s=' + encodeURIComponent(title), {redirect:'manual'});
     if (!response.ok) return null;
     return cardPath(await response.text(), title, year,
-      /<div class="poster">\s*<a href="https:\/\/apexmovies\.net(\/[a-z0-9_-]+\/)"[^>]*>([\s\S]*?)<\/a>/gi,
+      /<div\b[^>]*\sclass=["']poster["'][^>]*>\s*<a\b[^>]*\shref=["'](?:https:\/\/apexmovies\.net)?(\/[a-z0-9_-]+\/)["'][^>]*>([\s\S]*?)<\/a>/gi,
       'poster-title','poster-year');
   }
 // Host contract: QuickJS, fetch and Browser.resolve. Never return a player page as a video.
@@ -84,12 +85,22 @@ async function render(path, options) {
   if (!page || page.error) return null;
   const current = page.finalUrl || target;
   const key = u => u.split('?')[0].replace(/\/$/,'');
-  if (key(current) !== key(target)) return null;
-  // Some sites keep episodes on the same path and use just a query for selection.
-  const requested = target.match(/[?&](?:s|season|e|episode)=\d+/g) || [];
-  for (const part of requested) {
-    if (!current.split(/[?&#]/).slice(1).includes(part.slice(1))) return null;
+  if (key(current) !== key(target)) {
+    // 1Waves can canonicalize a localized slug. It must still be the same
+    // media type and numeric ID on the same site, in watch mode.
+    const identity = u => /^https:\/\/www\.1waves\.gd\/(movies|tv)\/(\d+)-[a-z0-9-]+$/i.exec(key(u));
+    const a = identity(target), b = identity(current);
+    if (!a || !b || a[1] !== b[1] || a[2] !== b[2] || !/[?&]streaming=true(?:&|$)/.test(current)) return null;
   }
+  // Match both query spellings used by the TV players. Do not accept
+  // missing or conflicting episode selectors after navigation.
+  for (const field of [/^(?:s|season)=/i,/^(?:e|episode)=/i]) {
+    const values = u => u.split(/[?&#]/).slice(1).filter(v=>field.test(v)).map(v=>v.split('=')[1]);
+    const expected = values(target), actual = values(current);
+    if (expected.length && (!actual.length || actual.some(v=>v !== expected[0]))) return null;
+  }
+  if (site === 'https://cinejoy.pk' && /<title[^>]*>\s*(?:50[0234]\b|service unavailable|bad gateway)/i.test(page.html || '')) return null;
+  if (site === 'https://aether.st' && page.jsResult === 'verification-required') return null;
   if (/<title[^>]*>\s*(?:Just a moment|Access denied|Attention Required|Sign in|Not found|404\b)/i.test(page.html || '')) return null;
   return page;
 }
@@ -158,7 +169,7 @@ function validFile(res, partial) {
 
 async function probe(item, ext, title, subtitles, denied) {
   try {
-    let url = item.url;
+    let url = item.url, selectedQuality;
     const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
     const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
@@ -189,6 +200,12 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
+        if (item.subServer === 'Juniper' && typeof checkFluxMaster === 'function') {
+          const selection = await checkFluxMaster(url,text,headers,denied);
+          if (!selection) return null;
+          url = selection.url;
+          selectedQuality = selection.quality;
+        }
       } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
                  /<ContentProtection\b/i.test(text)) return null;
     } else if (res.status === 405 || res.status === 501) {
@@ -199,13 +216,18 @@ async function probe(item, ext, title, subtitles, denied) {
     } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
     return {url, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
-      quality:height ? height[1] + 'p' : 'Auto', headers, subtitles};
+      quality:selectedQuality || (height ? height[1] + 'p' : 'Auto'), headers, subtitles};
   } catch (_) { return null; }
 }
 
 // currentSrc is a DOM property, so it may be missing from outerHTML.
 // Read only a single ordinary movie player on the title page.
 function activePlayer() {
+  if (typeof location !== 'undefined' && location.hostname === 'aether.st') {
+    for (const heading of document.querySelectorAll('h2')) {
+      if (heading.getClientRects().length && /^Are you a robot/i.test(heading.textContent.trim())) return 'verification-required';
+    }
+  }
   const list = document.querySelectorAll('video');
   if (list.length !== 1) return '';
   const video = list[0];
@@ -332,7 +354,8 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
       title = info.title;
       year = info.year;
     }
-    const path = await locate({id,tv,s,e,title,year});
+    const originalTitle = String(args.originalTitle || '').trim().slice(0,200);
+    const path = await locate({id,tv,s,e,title,year,originalTitle});
     if (!path) return [];
     const direct = typeof fluxSources === 'function';
     const page = await render(path, direct ? {
@@ -379,7 +402,7 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
         const label = labels.get(item.url);
         if (stream && label) {
           stream.subServer = label.subServer;
-          stream.quality = label.quality;
+          if (stream.url === item.url && label.quality !== 'Auto') stream.quality = label.quality;
         }
         return stream;
       }),queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget));

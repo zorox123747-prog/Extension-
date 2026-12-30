@@ -6,7 +6,8 @@ function normalized(value) {
 
 function cardPath(html, title, year, cards, nameClass, yearClass) {
   const wanted = normalized(title);
-  const field = cls => new RegExp('<span class="' + cls + '">([\\s\\S]*?)</span>', 'i');
+  const field = cls => new RegExp('<span\\b[^>]*\\sclass=["\x27]' + cls +
+    '["\x27][^>]*>([\\s\\S]*?)</span>', 'i');
   const nameField = field(nameClass), yearField = field(yearClass);
   let match, found;
   while ((match = cards.exec(html))) {

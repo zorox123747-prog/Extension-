@@ -25,6 +25,12 @@ Each provider uses the host's background browser to load the selected page. The 
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.2.4
+
+LatestMovies checks up to three same-origin HLS video playlists from a Juniper master. When a rendition is missing, it can select another available quality with its own audio. It keeps the master for separate audio or subtitle tracks and stops on access denials and rate limits. A quality listing alone does not prove a stream is playable.
+
+Koddo waits for the matching movie row before checking the year. ApexMovies accepts relative links, and CineWave rejects ambiguous play buttons. 1Waves can follow a corrected title slug for the same type and ID. The TV routes recognize equivalent episode query names and reject conflicting episode numbers. Aether and CineJoy discard media from recognized verification or service error pages.
+
 ### Version 0.2.3
 
 LatestMovies now opens its own Flux player with the requested movie ID or episode coordinates. It checks the final address, reads the public Juniper playlist entries and validates the HLS response before returning a source. This follows the [NiakVIO player format](https://github.com/niakw/NiakVIO/blob/d7c5ce34951b69c4229e06d5e31dc7c3560cabbe/scripts/provider_patches/latestmovies_runtime_v1.py). The player can list a link that the video server later refuses.
@@ -49,17 +55,22 @@ The ID-only test call now resolves missing movie information for title-based pro
 
 ## Test status
 
-The manifest and scripts passed local Yggdrasil core validation. QuickJS checks used the app's bridge code with simulated browser responses and a local test video. The offline LatestMovies test used an HLS fixture for both movies and episodes. It also rejected a mismatched episode. The live browser tests used isolated Chromium with QuickJS on a desktop. None of the ten sites yielded a verified native stream during this run. Android playback remains unverified. A page opening or a correct title match does not establish playback.
+All ten scripts passed local Yggdrasil core import checks. Offline QuickJS and Chromium tests used a local HLS clip with a missing 1080p rendition. The movie and TV cases selected the working 480p playlist, which decoded to 72 frames in FFmpeg. A mismatched episode was rejected. The Android device player has not been tested.
+
+Live tests used isolated desktop Chromium with QuickJS. No source provided a confirmed playable video for *The Kid* (1921).
 
 | Provider | Observed during live checks |
 | --- | --- |
-| LatestMovies | The Flux player listed Juniper for Sherlock Jr. The HLS request returned HTTP 403. |
-| SweetFox, Koddo | The players encountered verification screens. |
-| CineJoy, CineWave | Site resources returned 503 or the embedded player returned 403. |
-| 1Waves | A timeout or a redirect away from the movie page. |
-| ApexMovies, BingeFlix | Loaded player frames but no usable media response. |
-| 7Reels | The embedded player reported that its frame could not run in the site's sandbox. |
-| Aether | The player appeared without a verified stream before timeout. |
+| LatestMovies | The page listed Juniper at 1080p. The playlist request returned HTTP 403 before decoding. |
+| ApexMovies | The right film opened. The embedded player supplied no usable media. |
+| Koddo | The search returned 24 matches and the correct film opened. The player remained on source loading. |
+| CineWave | The selected film's player returned HTTP 403. |
+| CineJoy | Site resources returned HTTP 503 and the page reloaded. |
+| Aether | The site requested human verification. |
+| 1Waves | The movie page timed out. |
+| 7Reels | The player loaded without a video URL. A previous test also reported a frame sandbox error. |
+| BingeFlix | The player opened without a usable media response. |
+| SweetFox | A verification frame appeared while the player was fetching media. |
 
 These tests blocked downloads, non-read requests and some third-party resources. Results may differ on a phone. Never treat a failed test as confirmation that a site is permanently down.
 

@@ -21,3 +21,54 @@ function fluxSources(page) {
   }
   return rows;
 }
+
+// A master playlist can return 200 while its video playlists have expired.
+// Only check child playlists served by the same HTTPS origin. Do not forward
+// player headers to unrelated hosts or detach audio from a video-only stream.
+function childPlaylist(base, uri) {
+  if (!uri || /[\\\s#]/.test(uri) || uri.startsWith('//')) return null;
+  const origin = 'https://api.latestmovies.net';
+  const clean = base.split(/[?#]/)[0];
+  if (!clean.startsWith(origin + '/')) return null;
+  const url = uri.startsWith('/') ? origin + uri :
+    /^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : clean.slice(0,clean.lastIndexOf('/')+1) + uri;
+  return url.startsWith(origin+'/') && isMediaLink(url) && url !== base ? url : null;
+}
+
+function fullMediaPlaylist(text) {
+  return /^#EXTM3U[\r\n]/.test(text) && /^#EXTINF:\s*[\d.]+[^\r\n]*[\r\n]+(?:#[^\r\n]*[\r\n]+)*[^#\s]/m.test(text) &&
+    !/^#EXT-X-(?:I-FRAMES-ONLY|STREAM-INF:|(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity"))/mi.test(text);
+}
+
+async function checkFluxMaster(url,text,headers,denied) {
+  if (!/^#EXT-X-STREAM-INF:/m.test(text)) return fullMediaPlaylist(text) ? {url} : null;
+  const variants = [];
+  const records = /^#EXT-X-STREAM-INF:([^\r\n]+)[\r\n]+([^#\s][^\r\n]*)/gm;
+  let record;
+  while ((record=records.exec(text)) && variants.length < 12) {
+    const attrs = record[1];
+    const resolution = /\bRESOLUTION=\d+x(\d+)/i.exec(attrs);
+    const codecs = /\bCODECS="([^"]+)"/i.exec(attrs);
+    if (!resolution && codecs && codecs[1].split(',').every(c=>/^\s*(mp4a|opus|ac-3|ec-3)/i.test(c))) continue;
+    const child = childPlaylist(url,record[2].trim());
+    if (child && !variants.some(v=>v.url===child)) {
+      variants.push({url:child,height:resolution ? Number(resolution[1]) : 0});
+    }
+  }
+  const origin = 'https://api.latestmovies.net';
+  for (const [index,variant] of variants.slice(0,3).entries()) {
+    if (denied.has(origin)) return null;
+    const res = await fetch(variant.url,{method:'GET',redirect:'manual',headers});
+    if ([401,403,429].includes(res.status)) {
+      denied.add(origin);
+      return null;
+    }
+    if (!res.ok || res.status !== 200 || (res.url && res.url !== variant.url)) continue;
+    if (!fullMediaPlaylist((await res.text()).trim())) continue;
+    // Keep adaptive playback and alternate audio/subtitles when the first
+    // rendition is healthy or separate tracks depend on the master.
+    if (!index || /^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    return {url:variant.url,quality:variant.height ? variant.height+'p' : 'Auto'};
+  }
+  return null;
+}
