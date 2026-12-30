@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-const scrapers = JSON.parse(readFileSync('manifest.json')).scrapers.filter(s=>s.id!=='commons');
+const {scrapers} = JSON.parse(readFileSync('manifest.json'));
 const paths = {
   waves:['www.1waves.gd/movies/42-red-kite?streaming=true','/tv/42-red-kite?streaming=true&season=2&episode=9'],
   aether:['aether.st/media/tmdb-movie-42'],
