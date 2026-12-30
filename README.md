@@ -25,6 +25,14 @@ Each provider uses the host's background browser to load the selected page. The 
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.2.3
+
+LatestMovies now opens its own Flux player with the requested movie ID or episode coordinates. It checks the final address, reads the public Juniper playlist entries and validates the HLS response before returning a source. This follows the [NiakVIO player format](https://github.com/niakw/NiakVIO/blob/d7c5ce34951b69c4229e06d5e31dc7c3560cabbe/scripts/provider_patches/latestmovies_runtime_v1.py). The player can list a link that the video server later refuses.
+
+Across all ten providers, up to three more links get a chance when the first three fail or stall. The plugin limits its wait for each group and skips additional checks on any host that has already returned an authentication error, an access denial or a rate limit within that lookup. In-flight requests may still finish.
+
+Choose **Repositories → Sync saved repositories** and then **Scrapers → LatestMovies** to enable it. Sync preserves your existing switches.
+
 ### Version 0.2.2
 
 This release includes only the ten providers above. Choose **Sync saved repositories** to update their scripts. Sync leaves old installations in place. If you installed the extra provider from 0.2.0, open **Scrapers** and uninstall that entry individually.
@@ -41,11 +49,12 @@ The ID-only test call now resolves missing movie information for title-based pro
 
 ## Test status
 
-The manifest and scripts passed local Yggdrasil core validation. QuickJS checks used the app's bridge code with simulated browser responses and a local test video. The browser tests used isolated Chromium with QuickJS on a desktop. None of the ten sites yielded a verified native stream during this run. Android playback remains unverified. A page opening or a correct title match does not establish playback.
+The manifest and scripts passed local Yggdrasil core validation. QuickJS checks used the app's bridge code with simulated browser responses and a local test video. The offline LatestMovies test used an HLS fixture for both movies and episodes. It also rejected a mismatched episode. The live browser tests used isolated Chromium with QuickJS on a desktop. None of the ten sites yielded a verified native stream during this run. Android playback remains unverified. A page opening or a correct title match does not establish playback.
 
 | Provider | Observed during live checks |
 | --- | --- |
-| SweetFox, Koddo, LatestMovies | The players encountered verification screens. |
+| LatestMovies | The Flux player listed Juniper for Sherlock Jr. The HLS request returned HTTP 403. |
+| SweetFox, Koddo | The players encountered verification screens. |
 | CineJoy, CineWave | Site resources returned 503 or the embedded player returned 403. |
 | 1Waves | A timeout or a redirect away from the movie page. |
 | ApexMovies, BingeFlix | Loaded player frames but no usable media response. |

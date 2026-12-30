@@ -55,10 +55,10 @@ const routes = [
       'searchRowName','searchRowYear');
   },'cards'],
   ['latestmovies','LatestMovies','latestmovies.net',true, function locate({id,tv,s,e}) {
-    return tv ? '/watch/tv/' + id + '/' + s + '/' + e : '/watch/movie/' + id;
+    return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }]
 ];
-const version = '0.2.2';
+const version = '0.2.3';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [
@@ -68,6 +68,7 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
     "const site = 'https://" + host + "';",
     helper || id==='waves' ? readFileSync('src/title.js','utf8') : '',
     helper ? readFileSync('src/' + helper + '.js','utf8') : '',
+    id === 'latestmovies' ? readFileSync('src/flux.js','utf8') : '',
     locate.toString(),
     readFileSync('src/runtime.js','utf8')
   ].join('\n');

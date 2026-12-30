@@ -1,12 +1,12 @@
 {
   "name": "Yggdrasil · Experimental providers",
   "author": "0kaarun",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "scrapers": [
     {
       "id": "waves",
       "name": "1Waves",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/waves.js",
       "enabled": false,
       "hasSettings": false,
@@ -19,7 +19,7 @@
     {
       "id": "aether",
       "name": "Aether",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/aether.js",
       "enabled": false,
       "hasSettings": false,
@@ -31,7 +31,7 @@
     {
       "id": "sweetfox",
       "name": "SweetFox",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/sweetfox.js",
       "enabled": false,
       "hasSettings": false,
@@ -44,7 +44,7 @@
     {
       "id": "reels",
       "name": "7Reels",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/reels.js",
       "enabled": false,
       "hasSettings": false,
@@ -57,7 +57,7 @@
     {
       "id": "apexmovies",
       "name": "ApexMovies",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/apexmovies.js",
       "enabled": false,
       "hasSettings": false,
@@ -69,7 +69,7 @@
     {
       "id": "bingeflix",
       "name": "BingeFlix",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/bingeflix.js",
       "enabled": false,
       "hasSettings": false,
@@ -82,7 +82,7 @@
     {
       "id": "cinejoy",
       "name": "CineJoy",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/cinejoy.js",
       "enabled": false,
       "hasSettings": false,
@@ -95,7 +95,7 @@
     {
       "id": "cinewave",
       "name": "CineWave",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/cinewave.js",
       "enabled": false,
       "hasSettings": false,
@@ -107,7 +107,7 @@
     {
       "id": "koddo",
       "name": "Koddo",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/koddo.js",
       "enabled": false,
       "hasSettings": false,
@@ -119,7 +119,7 @@
     {
       "id": "latestmovies",
       "name": "LatestMovies",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "filename": "providers/latestmovies.js",
       "enabled": false,
       "hasSettings": false,

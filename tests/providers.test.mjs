@@ -14,7 +14,7 @@ const paths = {
   cinejoy:['cinejoy.pk/watch/movie/42','/watch/tv/42/2/9'],
   cinewave:['watch.cinewave.qzz.io/play/example'],
   koddo:['koddo.to/en/watch-movie/42abc'],
-  latestmovies:['latestmovies.net/watch/movie/42','/watch/tv/42/2/9']
+  latestmovies:['latestmovies.net/embed/flux?id=42&type=movie','/embed/flux?id=42&type=tv&s=2&e=9']
 };
 const movie = [42,'movie',null,null,{title:'Red Kite',year:2024}];
 const show = [42,'tv',2,9,movie[4]];
@@ -317,4 +317,59 @@ test('typed movie and episode IDs cannot be mixed',async()=>{
       assert.equal((await run(id,['tmdb:movie:42',...show.slice(1)])).visits.length,0,id);
     }
   }
+});
+
+const fluxUrl = 'https://api.latestmovies.net/stream/example_public_video.m3u8';
+const juniper = {label:'Juniper',type:'hls',quality:'720p',url:fluxUrl};
+function fluxPage(rows=[juniper]) {
+  return {sniffedMedia:[],sniffedUrls:[],userAgent:'Yggdrasil test',
+    html:'<script>const STREAMS = '+JSON.stringify(rows)+';</script>'};
+}
+test('LatestMovies reads public HLS at load and checks the playlist',async()=>{
+  for (const args of [movie,show]) {
+    const options = {page:fluxPage()};
+    const {result,requests}=await run('latestmovies',args,options);
+    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+    assert.equal(result[0].quality,'720p');
+    assert.equal(result[0].subServer,'Juniper');
+    assert.equal(result[0].url,fluxUrl);
+    assert.equal(result[0].headers['User-Agent'],'Yggdrasil test');
+    const blocked=await run('latestmovies',args,{...options,reply:{text:async()=>'<html>Not a playlist</html>'}});
+    assert.deepEqual(blocked.result,[]);
+  }
+});
+test('LatestMovies rejects a different episode, ID, host or server',async()=>{
+  for (const query of ['id=42&type=tv&s=2&e=1','id=42&type=tv&s=2&e=9&e=2','id=41&type=tv&s=2&e=9','id=42&type=movie']) {
+    const page={...fluxPage(),finalUrl:'https://latestmovies.net/embed/flux?'+query};
+    assert.equal((await run('latestmovies',show,{page})).requests.length,0);
+  }
+  const page=fluxPage([{...juniper,label:'Other'},{...juniper,type:'embed'},{...juniper,url:master}]);
+  page.sniffedUrls=[master];
+  assert.equal((await run('latestmovies',show,{page})).requests.length,0);
+});
+test('all providers can recover when the first three links are stale, at most six probes',async()=>{
+  const urls=Array.from({length:8},(_,i)=>'https://cdn.example.org/stream'+i+'.m3u8');
+  const page={sniffedMedia:[],sniffedUrls:urls};
+  for (const {id} of scrapers) {
+    const probe=(opts,url)=>url===urls[4]?{status:200,ok:true,text:async()=>stream}:{status:404,ok:false};
+    const {result,requests}=await run(id,movie,{page,probe});
+    assert.equal(requests.length,6,id);
+    assert.deepEqual(result.map(r=>r.url),[urls[4]],id);
+  }
+  for (const status of [401,403,429]) {
+    const {requests}=await run('reels',movie,{page,probe:()=>({status,ok:false})});
+    assert.equal(requests.length,3);
+  }
+});
+test('a stalled batch cannot block a healthy fourth link', {timeout:6000},async()=>{
+  const page={sniffedMedia:[],sniffedUrls:['a','b','c'].map(x=>'https://x.example.org/'+x+'.m3u8').concat(master)};
+  const probe=(opts,url)=>url===master?{status:200,ok:true,text:async()=>stream}:new Promise(()=>{});
+  const {result}=await run('aether',movie,{page,probe});
+  assert.deepEqual(result.map(r=>r.url),[master]);
+});
+test('LatestMovies never promotes a listing to a stream when access is denied',async()=>{
+  const page=fluxPage();
+  const {requests,result}=await run('latestmovies',movie,{page,probe:async()=>({ok:false,status:403})});
+  assert.equal(requests.length,1);
+  assert.deepEqual(result,[]);
 });

@@ -53,6 +53,7 @@ function cardPath(html, title, year, cards, nameClass, yearClass) {
   return found;
 }
 
+
 async function locate({title,year}) {
     if (!title || !year) return null;
     const response = await fetch(site + '/?s=' + encodeURIComponent(title), {redirect:'manual'});
@@ -155,22 +156,29 @@ function validFile(res, partial) {
   return res.status === 200 && (!size || Number(size) >= 1048576);
 }
 
-async function probe(item, ext, title, subtitles) {
+async function probe(item, ext, title, subtitles, denied) {
   try {
     let url = item.url;
     const headers = safeHeaders(item.headers);
     const playlist = ext === 'm3u8' || ext === 'mpd';
     const options = {method:playlist ? 'GET':'HEAD', redirect:'manual', headers};
-    let res = await fetch(url,options);
+    const origin = url.slice(0,url.indexOf('/',8));
+    if (denied.has(origin)) return null;
+    const request = async opts => {
+      if (denied.has(origin)) throw new Error('Origin unavailable');
+      const response = await fetch(url,opts);
+      if ([401,403,429].includes(response.status)) denied.add(origin);
+      return response;
+    };
+    let res = await request(options);
     if (res.url && res.url !== url) return null;
     if ([301,302,307,308].includes(res.status)) {
       // One same-origin canonical redirect only. No cross-site header forwarding.
-      const origin = url.slice(0,url.indexOf('/',8));
       const location = res.headers.get('location') || '';
       const next = /^\/[^/]/.test(location) ? origin + location : location;
       if (!next.startsWith(origin + '/') || !isMediaLink(next) || next === url) return null;
       url = next;
-      res = await fetch(url,options);
+      res = await request(options);
       if (res.url && res.url !== url) return null;
     }
     const path = url.split(/[?#]/)[0];
@@ -186,7 +194,7 @@ async function probe(item, ext, title, subtitles) {
     } else if (res.status === 405 || res.status === 501) {
       // Some CDNs support GET only. Keep the range on the probe, never on the player.
       const partial = Object.assign({}, headers, {Range:'bytes=0-2047'});
-      res = await fetch(url, {method:'GET',redirect:'manual',headers:partial});
+      res = await request({method:'GET',redirect:'manual',headers:partial});
       if (!res.ok || (res.url && res.url !== url) || !validFile(res,true)) return null;
     } else if (!res.ok || !validFile(res,false)) return null;
     const height = path.match(/(?:^|[_.\/-])(2160|1440|1080|720|540|480|360|240)p\b/i);
@@ -236,15 +244,19 @@ function playerSources(page) {
 
 // Preserve fast alternate qualities, but never let a stalled mirror consume
 // the host's entire plugin deadline after a usable stream is available.
-function collectStreams(requests) {
+function collectStreams(requests,timeout) {
   if (!requests.length) return Promise.resolve([]);
   return new Promise(resolve => {
     const ready = [];
     let left = requests.length, timer, finished = false;
+    // QuickJS fetch does not implement AbortSignal. Bound our wait for a
+    // batch without scheduling extra attempts on a server that denied access.
+    const deadline = typeof setTimeout === 'function' ? setTimeout(finish,timeout) : undefined;
     function finish() {
       if (finished) return;
       finished = true;
       if (timer !== undefined) clearTimeout(timer);
+      if (deadline !== undefined) clearTimeout(deadline);
       resolve(ready.filter(Boolean));
     }
     requests.forEach((request,index) => request.then(stream => {
@@ -282,6 +294,7 @@ async function catalogEntry(imdb,tv) {
 
 async function getStreams(tmdbId, mediaType, season, episode, args) {
   try {
+    const deadline = Date.now() + 18500;
     args = args || {};
     const tv = mediaType === 'tv' || mediaType === 'series';
     if ((!tv && mediaType !== 'movie') || (tv && !provider.tv) || args.adult || args.isAdult) return [];
@@ -321,7 +334,12 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     }
     const path = await locate({id,tv,s,e,title,year});
     if (!path) return [];
-    const page = await render(path, {
+    const direct = typeof fluxSources === 'function';
+    const page = await render(path, direct ? {
+      // The source list is present at page load. No playback clicks or
+      // fixed post-load wait, and no racing the site's player switcher.
+      timeoutMs:14000, stopOnFirstMediaMatch:false, extraDelayAfterLoadMs:0
+    } : {
       timeoutMs:9800, extraDelayAfterLoadMs:6000, autoClickPlaySelectors:provider.click,
       evaluateJsAfterLoad:'(' + activePlayer.toString() + ')()',
       // 1Waves preloads a screen-sharing demo before its player has initialized.
@@ -334,8 +352,11 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     // A bad network candidate (for example, a dead preloaded playlist)
     // must not suppress the actual player. Retain its original headers when
     // Android also captured that same URL.
-    const players = playerSources(page);
-    for (const item of players.concat(media)) {
+    if (direct && page.finalUrl !== site + path) return [];
+    const extra = direct ? fluxSources(page) : [];
+    const players = extra.concat(playerSources(page));
+    const declared = direct && /\bconst\s+STREAMS\s*=/.test(page.html || '');
+    for (const item of declared ? extra : players.concat(media)) {
       const ext = mediaFormat(item);
       if (!ext) continue;
       const prev = candidates.get(item.url);
@@ -343,9 +364,28 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
         candidates.set(item.url,{item,ext,network:!players.includes(item)});
       }
     }
-    const pending = Array.from(candidates.values()).slice(0,3)
-      .map(({item,ext}) => probe(item,ext,title,subtitles));
-    return collectStreams(pending);
+    const denied = new Set();
+    const queue = Array.from(candidates.values()).slice(0,6);
+    const labels = new Map(extra.map(row=>[row.url,row]));
+    // If all three early requests fail, do not discard the next playable
+    // candidate. Try at most two batches and never wait for the second
+    // when the first has already produced a usable result.
+    while (queue.length) {
+      const budget = deadline - Date.now();
+      if (budget < 200) break;
+      const batch = queue.splice(0,3);
+      const streams = await collectStreams(batch.map(async ({item,ext}) => {
+        const stream = await probe(item,ext,title,subtitles,denied);
+        const label = labels.get(item.url);
+        if (stream && label) {
+          stream.subServer = label.subServer;
+          stream.quality = label.quality;
+        }
+        return stream;
+      }),queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget));
+      if (streams.length) return streams;
+    }
+    return [];
   } catch (_) {
     // A broken provider should not interrupt results from other providers.
     return [];
