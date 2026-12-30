@@ -29,15 +29,28 @@ const play = '<a href="/play/other">Trailer</a><a href="/play/example"><svg></sv
 async function run(id,args=movie,options={}) {
   const requests=[], visits=[];
   const context = {
-    module:{exports:{}},
+    module:{exports:{}}, TMDB_API_KEY:options.cached ? "fixture" : "",
     Browser: {async resolve(params) {
       visits.push(params.url);
+      if (params.urlSniffRegex) {
+        const matcher=new RegExp(params.urlSniffRegex,'i');
+        assert.ok(matcher.test(master));
+        if (id==='waves') {
+          assert.equal(params.stopOnFirstMediaMatch,false);
+          assert.ok(!matcher.test('https://www.1waves.gd/assets/screenshare.webm'));
+        }
+      }
       if (params.url.includes('/details/')) return {html:options.play ?? play};
       if (params.url.includes('/en/search')) return {html:options.row ?? row};
       return {finalUrl:params.url, sniffedMedia:[{url:master,headers}],
         sniffedUrls:[master,caption.url],sniffedSubtitles:[caption], ...options.page};
     }},
     fetch:async (url,init) => {
+      if (url.startsWith('https://api.themoviedb.org/')) return {ok:true,json:async()=>options.cached};
+      if (url.startsWith('https://www.themoviedb.org/')) return {
+        ok:true,url:options.redirect || url.split('?')[0]+'-red-kite',
+        text:async()=>'<title>Red Kite (2024) — The Movie Database (TMDB)</title>'
+      };
       if (url.startsWith('https://apexmovies.net/?s=')) return {ok:true,text:async()=>options.cards ?? cards};
       requests.push([url,init]);
       if (options.probe) return options.probe(init);
@@ -149,4 +162,42 @@ test('SweetFox rejects the home feed or another title after a redirect',async()=
   for(const finalUrl of ['https://sweetfox.st/','https://sweetfox.st/#watch/movie/87?s=1&e=1']) {
     assert.equal((await run('sweetfox',movie,{page:{finalUrl}})).result.length,0);
   }
+});
+test('ID-only requests get the correct routes even without a title and year',async()=>{
+  for (const {id} of scrapers) {
+    for (const options of [{},{cached:{id:42,title:'Red Kite',release_date:'2024-02-02'}}]) {
+      const {result,visits}=await run(id,['tmdb:42','movie'],options);
+      assert.equal(result.length,1,id);
+      assert.equal(visits.at(-1),'https://'+paths[id][0],id);
+    }
+  }
+});
+test('conflicting movie metadata is rejected',async()=>{
+  for (const options of [{cached:{id:43,title:'Red Kite',release_date:'2024-02-02'}},
+    {cached:{id:42,adult:true,title:'Red Kite',release_date:'2024-02-02'}},
+    {redirect:'https://www.themoviedb.org/movie/420-red-kite'}]) {
+    assert.equal((await run('koddo',[42,'movie'],options)).result.length,0);
+  }
+  assert.equal((await run('waves',[42,'movie',null,null,{year:2020}])).result.length,0);
+});
+test('a year suffix on a title works without mixing remakes',async()=>{
+  const args=[42,'movie',null,null,{title:'Red Kite (2024)'}];
+  assert.equal((await run('koddo',args)).result.length,1);
+  assert.equal((await run('apexmovies',args)).result.length,1);
+});
+test('one HTML video source can be checked when Android reports no media requests',async()=>{
+  const tag='<video controls><source src="/movie.m3u8?a=1&amp;b=2"></video>';
+  const page={sniffedMedia:[],sniffedUrls:[],html:tag};
+  const {result}=await run('waves',movie,{page});
+  assert.equal(result[0].url,'https://www.1waves.gd/movie.m3u8?a=1&b=2');
+  for (const html of [tag+tag,tag.replace('controls','loop'),tag.replace('movie','trailer'),
+    '<script>'+tag+'</script>','<iframe src="https://example.org/item.mp4"></iframe>']) {
+    assert.equal((await run('waves',movie,{page:{...page,html}})).result.length,0);
+  }
+});
+test('the 1Waves screenshare demo never becomes a playable source',async()=>{
+  const page={sniffedMedia:[{url:'https://www.1waves.gd/assets/screenshare.webm'}],sniffedUrls:[]};
+  const {requests,result}=await run('waves',movie,{page});
+  assert.equal(requests.length,0);
+  assert.equal(result.length,0);
 });

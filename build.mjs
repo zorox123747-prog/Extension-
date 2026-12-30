@@ -58,7 +58,7 @@ const routes = [
     return tv ? '/watch/tv/' + id + '/' + s + '/' + e : '/watch/movie/' + id;
   }]
 ];
-const version = '0.1.1';
+const version = '0.1.2';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [
@@ -66,6 +66,7 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
     "'use strict';",
     'const provider = ' + JSON.stringify({name, tv, click:helper==='cards'}) + ';',
     "const site = 'https://" + host + "';",
+    helper || id==='waves' ? readFileSync('src/title.js','utf8') : '',
     helper ? readFileSync('src/' + helper + '.js','utf8') : '',
     locate.toString(),
     readFileSync('src/runtime.js','utf8')

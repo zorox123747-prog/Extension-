@@ -21,6 +21,14 @@ Enable one provider at a time in **Scrapers**. Android runs background page reso
 
 Each provider uses the host's background browser to load the selected page. The app handles playback. Sites receive ordinary web requests including your IP address. The scripts do not forward cookie or authorization headers to the native player. Only use content you are authorized to access.
 
+## Checking a source
+
+Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
+
+### Version 0.1.2
+
+The ID-only test call now resolves missing movie information for title-based providers through TMDB. Title matching handles year suffixes and prefixed TMDB identifiers. If Android reports no media requests, the plugin also checks an individual video element on the player page. The same validation applies to these links.
+
 ## Test status
 
 The manifest and scripts passed local Yggdrasil core validation. QuickJS checks used the app's bridge code with simulated browser responses and a local test video. The browser tests used isolated Chromium with QuickJS on a desktop. None of the ten sites yielded a verified native stream during this run. Android playback remains unverified. A page opening or a correct title match does not establish playback.

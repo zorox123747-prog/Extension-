@@ -2,6 +2,36 @@
 'use strict';
 const provider = {"name":"1Waves","tv":true,"click":false};
 const site = 'https://www.1waves.gd';
+// Older app builds send only a TMDB number when the user taps Test.
+async function movieIdentity(id) {
+  // The Android bridge can answer this request from the app's details cache.
+  if (typeof TMDB_API_KEY === 'string' && TMDB_API_KEY) {
+    try {
+      const result = await fetch('https://api.themoviedb.org/3/movie/' + id + '?language=en-US');
+      if (result.ok) {
+        const movie = await result.json();
+        if (!movie || movie.adult === true || String(movie.id) !== id) return null;
+        const year = String(movie.release_date || '').slice(0,4);
+        if (typeof movie.title === 'string' && movie.title.trim() && /^\d{4}$/.test(year)) {
+          return {title:movie.title.trim(),year};
+        }
+      }
+    } catch (_) {
+      // Continue with the public title page when the metadata service is offline.
+    }
+  }
+  const base = 'https://www.themoviedb.org/movie/' + id;
+  const response = await fetch(base + '?language=en-US');
+  if (!response.ok || !response.url || !response.url.startsWith(base + '-')) return null;
+  const html = await response.text();
+  const tag = /<title>\s*([^<]+?)\s+\((\d{4})\)\s+[^<]*The Movie Database/i.exec(html);
+  if (!tag) return null;
+  const title = tag[1].replace(/&amp;/gi,'&').replace(/&quot;/gi,'"')
+    .replace(/&#(?:39|039|8217);/g,"'").replace(/&nbsp;/g,' ').trim();
+  if (!title || title.length > 200) return null;
+  return {title, year:tag[2]};
+}
+
 
 function locate({id,tv,s,e,title}) {
     const slug = title.normalize('NFKD').toLowerCase().replace(/[\u0300-\u036f]/g,'')
@@ -16,6 +46,7 @@ const subtitlePath = /\.(vtt|srt|ass)$/i;
 function isMediaLink(url, pattern) {
   if (typeof url !== 'string' || url.length > 8192 || /[\s\\\u0000-\u001f]/.test(url)) return false;
   const parts = /^https:\/\/((?:[a-z0-9-]+\.)+[a-z]{2,63})(\/[^?#]*)(?:[?#].*)?$/i.exec(url);
+  if (/\/screenshare\.webm(?:[?#]|$)/i.test(url)) return false;
   if (!parts || /(?:^|\.)(?:local|internal|localhost|lan|home|arpa|localdomain)$/i.test(parts[1])) return false;
   if (/(?:^|[./_-])(?:ads?|advert|adserver|doubleclick|trailer|teaser|promo|preview|samples?|preroll|adult|xxx|18\+|youtube|googlevideo)(?:[./_-]|$)/i.test(parts[1]+parts[2])) return false;
   return !pattern || pattern.test(parts[2]);
@@ -125,26 +156,59 @@ async function probe(item, ext, title, subtitles) {
   } catch (_) { return null; }
 }
 
+// Some native video elements expose a source before issuing any media requests.
+// Only consider the one visible player. Never treat trailer cards or an iframe as a file.
+function playerSources(page) {
+  const html = String(page.html || '').replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
+  const players = html.match(/<video\b[^>]*>[\s\S]*?<\/video>/gi) || [];
+  if (players.length !== 1) return [];
+  const tags = players[0].match(/<(?:video|source)\b[^>]*>/gi) || [];
+  if (!tags.length || /\b(?:trailer|preview|promo|teaser|hidden|loop)\b/i.test(tags[0])) return [];
+  const list = [];
+  for (const tag of tags) {
+    const src = /\ssrc\s*=\s*["']([^"']+)["']/i.exec(tag);
+    if (!src) continue;
+    const value = src[1].replace(/&amp;/gi,'&');
+    const url = value.startsWith('//') ? 'https:' + value : value.startsWith('/') ? site + value : value;
+    const type = /\stype\s*=\s*["']([^"']+)["']/i.exec(tag);
+    if (isMediaLink(url)) list.push({url,mimeType:type && type[1],headers:{Referer:site+'/'}});
+  }
+  return list;
+}
+
 async function getStreams(tmdbId, mediaType, season, episode, args) {
   try {
     args = args || {};
     const tv = mediaType === 'tv' || mediaType === 'series';
     if ((!tv && mediaType !== 'movie') || (tv && !provider.tv) || args.adult || args.isAdult) return [];
     if (typeof Browser === 'undefined' || typeof Browser.resolve !== 'function') return [];
-    const id = String(tmdbId), s = String(season), e = String(episode);
+    const id = String(tmdbId).trim().replace(/^tmdb[:\/]/i,''), s = String(season), e = String(episode);
     if (!/^[1-9]\d{0,9}$/.test(id)) return [];
     if (tv && (!/^[1-9]\d{0,3}$/.test(s) || !/^[1-9]\d{0,5}$/.test(e))) return [];
-    const title = String(args.title || args.originalTitle || '').trim().slice(0,200);
-    const year = /^\d{4}$/.test(String(args.year)) ? String(args.year) : '';
+    let title = String(args.title || args.originalTitle || '').trim().slice(0,200);
+    let year = /^\d{4}$/.test(String(args.year)) ? String(args.year) : '';
+    const suffix = /^(.+?)\s+\((\d{4})\)$/.exec(title);
+    if (suffix && (!year || suffix[2] === year)) {
+      title = suffix[1];
+      year = suffix[2];
+    }
+    if (!tv && typeof movieIdentity === 'function' && (!title || (!year && provider.click))) {
+      const info = await movieIdentity(id);
+      if (!info || (year && year !== info.year)) return [];
+      title = info.title;
+      year = info.year;
+    }
     const path = await locate({id,tv,s,e,title,year});
     if (!path) return [];
     const page = await render(path, {
       timeoutMs:9800, extraDelayAfterLoadMs:6000, autoClickPlaySelectors:provider.click,
-      stopOnFirstMediaMatch:true,
-      urlSniffRegex:'\\.(?:m3u8|mpd|mp4|mkv|webm)(?:[?#]|$)'
+      // 1Waves preloads a screen-sharing demo before its player has initialized.
+      stopOnFirstMediaMatch:site !== 'https://www.1waves.gd',
+      urlSniffRegex:site === 'https://www.1waves.gd' ? '\\.(?:m3u8|mpd|mp4|mkv)(?:[?#]|$)' : '\\.(?:m3u8|mpd|mp4|mkv|webm)(?:[?#]|$)'
     });
     if (!page) return [];
     const media = (page.sniffedMedia || []).concat((page.sniffedUrls || []).map(url => ({url})));
+    if (!media.some(mediaFormat)) media.push(...playerSources(page));
     const subtitles = captions(page,media), seen = new Set(), pending = [];
     for (const item of media) {
       const ext = mediaFormat(item);
