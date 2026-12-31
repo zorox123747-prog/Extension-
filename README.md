@@ -25,6 +25,12 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.3.4
+
+LatestMovies checks the declared initialization and media ranges for HLS playlists that share a single file. It rejects wrong offsets, truncated ranges, and startup responses the player cannot read. The check uses the same segment URLs as playback and leaves the player's requests free of probe headers.
+
+A generated fragmented MP4 playlist played over HTTP across both segments, and Yggdrasil identified the plugin result as HLS for movies and episodes. The live LatestMovies host returned HTTP 403 from the test environment.
+
 ### Version 0.3.3
 
 LatestMovies keeps checking its listed servers after the first one succeeds. Juniper, Blend 1 and Oregano appear together when they pass validation. Checks run within a shared time limit and keep the choices already found if another server stalls or refuses access.

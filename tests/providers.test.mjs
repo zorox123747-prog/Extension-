@@ -89,7 +89,8 @@ async function run(id,args=movie,options={}) {
   };
   if (options.noBrowser) delete context.Browser;
   const file = scrapers.find(s=>s.id===id).filename;
-  vm.runInNewContext(readFileSync(file,'utf8'),context);
+  // The Android plugin runtime does not provide Array.prototype.at.
+  vm.runInNewContext('delete Array.prototype.at;\n'+readFileSync(file,'utf8'),context);
   const result=await context.module.exports.getStreams(...args);
   return {result:JSON.parse(JSON.stringify(result)),requests,visits};
 }
@@ -668,12 +669,13 @@ test('LatestMovies checks fMP4 initialization before requesting any media',async
   assert.deepEqual(result,[]);
   assert.deepEqual(requests.map(r=>r[0]),[fluxUrl,'https://api.latestmovies.net/stream/init.mp4']);
 });
-test('LatestMovies never probes a separate CDN, shared byte-range file, or playback keys',async()=>{
-  for (const part of ['https://cdn.example.org/movie.ts','#EXT-X-BYTERANGE:888@1200\nmedia.mp4']) {
-    const {result,requests}=await fluxPlayback((opts,url)=>hlsReply(mediaPlaylist.replace('chunk.ts',part)));
-    assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
-    assert.deepEqual(result.map(r=>r.url),[fluxUrl]);
-  }
+test('LatestMovies startup validation makes no requests for external chunks or playback keys',async()=>{
+  const playlist=mediaPlaylist.replace('#EXTINF:',
+    '#EXT-X-KEY:METHOD=AES-128,URI="https://api.latestmovies.net/unrequested.key"\n#EXTINF:')
+    .replace('chunk.ts','https://cdn.example.org/movie.ts');
+  const {result,requests}=await fluxPlayback(()=>hlsReply(playlist));
+  assert.deepEqual(requests.map(r=>r[0]),[fluxUrl]);
+  assert.deepEqual(result.map(r=>r.url),[fluxUrl]);
 });
 test('LatestMovies reserves time for a backup if the first segment stalls',async()=>{
   const {result,requests}=await fluxPlayback((opts,url)=>{
@@ -733,7 +735,8 @@ test('LatestMovies rejects verification challenges and impossible transport stre
   ]) {
     const reply=segmentReply();
     const get=reply.headers.get;
-    reply.headers.get=k=>k==='cf-mitigated'?challenge:k==='content-range'?range:get(k);
+    reply.headers.get=k=>k==='cf-mitigated' ? challenge : k==='content-range' ? range :
+      k==='content-length' && range==='bytes 0-187/188' ? '188' : get(k);
     const {result}=await fluxPlayback((opts,url)=>url===chunkUrl ? reply : hlsReply(mediaPlaylist));
     assert.equal(result.length,expected);
   }
@@ -1225,4 +1228,67 @@ test('LatestMovies keeps working movie and episode choices when a later mirror s
   };
   const {result}=await run('latestmovies',show,{document,probe});
   assert.deepEqual(result.map(s=>s.subServer),['Juniper','Oregano']);
+});
+
+test('LatestMovies seeks to the declared byte range and rejects the wrong response',async()=>{
+  const file='https://api.latestmovies.net/stream/shared.mp4';
+  const manifest=mediaPlaylist.replace('#EXTINF:5.0,\nchunk.ts',
+    '#EXT-X-MAP:URI="shared.mp4",BYTERANGE="800"\n#EXTINF:5.0,\n#EXT-X-BYTERANGE:2500@800\nshared.mp4');
+  const ranges=[];
+  for (const failure of [null,'wrong-offset','truncated-file','ignores-range','status-416']) {
+    ranges.length=0;
+    const {result}=await fluxPlayback((opts,url)=>{
+      if (url===fluxUrl) return hlsReply(manifest);
+      assert.equal(url,file);
+      const range=opts.headers.Range;
+      ranges.push(range);
+      if (range==='bytes=0-799') {
+        const fields={'content-type':'video/mp4','content-range':'bytes 0-799/9000','content-length':'800'};
+        return {status:206,ok:true,headers:{get:k=>fields[k]||null}};
+      }
+      let status=206, responseRange='bytes 800-1823/9000';
+      if (failure==='wrong-offset') responseRange='bytes 0-1023/9000';
+      if (failure==='truncated-file') responseRange='bytes 800-1823/2000';
+      if (failure==='ignores-range') status=200;
+      if (failure==='status-416') status=416;
+      const fields={'content-type':'video/mp4','content-range':responseRange,'content-length':'1024'};
+      return {status,ok:status!==416,headers:{get:k=>fields[k]||null}};
+    });
+    assert.deepEqual(ranges,['bytes=0-799','bytes=800-1823']);
+    assert.equal(result.length,failure ? 0 : 1);
+    if (!failure) assert.equal(result[0].headers.Range,undefined);
+  }
+});
+
+test('LatestMovies returns a playable single-file fragmented MP4 playlist',async t=>{
+  if (spawnSync('ffmpeg',['-version']).error?.code==='ENOENT') return t.skip('ffmpeg unavailable');
+  const cwd=mkdtempSync(join(tmpdir(),'latestmovies-hls-'));
+  t.after(()=>rmSync(cwd,{force:true,recursive:true}));
+  const ffmpeg=(...args)=>execFileSync('ffmpeg',['-v','error','-xerror',...args],{cwd,timeout:15000});
+  if (!ffmpeg('-encoders').toString().includes('libx264 ')) return t.skip('libx264 unavailable');
+  ffmpeg('-f','lavfi','-i','testsrc2=size=160x90:rate=12','-frames:v','24','-an',
+    '-c:v','libx264','-threads','1','-g','12','-f','hls','-hls_time','1','-hls_list_size','0',
+    '-hls_flags','single_file','-hls_segment_type','fmp4','movie.m3u8');
+  const manifest=readFileSync(join(cwd,'movie.m3u8'),'utf8');
+  const media=readFileSync(join(cwd,'movie.m4s'));
+  const offset=Number(/#EXT-X-BYTERANGE:\d+@(\d+)/.exec(manifest)[1]);
+  const response=(opts,url)=>{
+    if (url===blend.url) return hlsReply(manifest);
+    assert.equal(new URL(url).pathname,'/v1/play/movie.m4s');
+    const [,from,to]=/^bytes=(\d+)-(\d+)$/.exec(opts.headers.Range).map(Number);
+    const bytes=media.subarray(from,to+1);
+    const values={'content-type':'application/octet-stream',
+      'content-range':'bytes '+from+'-'+to+'/'+media.length,'content-length':String(bytes.length)};
+    return {ok:true,status:206,headers:{get:k=>values[k]||null},
+      arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
+  };
+  const {requests,result}=await run('latestmovies',movie,
+    {document:currentFlux({streams:[blend],isTv:false}),probe:response});
+  assert.equal(result[0].url,blend.url);
+  assert.equal(result[0].format,'m3u8');
+  assert.equal(result[0].headers.Range,undefined);
+  assert.deepEqual(requests.slice(1).map(([,o])=>o.headers.Range),['bytes=0-'+(offset-1),
+    'bytes='+offset+'-'+(offset+1023)]);
+  const decoded=ffmpeg('-i','movie.m3u8','-map','0:v:0','-an','-f','framemd5','-').toString().split('\n');
+  assert.equal(decoded.filter(x=>x.startsWith('0,')).length,24);
 });
