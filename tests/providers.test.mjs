@@ -1357,3 +1357,62 @@ test('Alternate fMP4 requires same-origin, unencrypted initialization and media 
     if (failure==='denied') assert.equal(requests.length,2);
   }
 });
+
+const mace={...blend,label:'Mace',quality:'1080p',url:blend.url.replace(/B+$/,'M'.repeat(282))};
+const fennel={...blend,label:'Fennel',quality:'FHD',url:blend.url.replace(/B+$/,'F'.repeat(266))};
+const fluxMenu=[juniper,mace,blend,fennel,oregano];
+
+test('LatestMovies validates all five named choices, preserving the provider order and distinct URLs',async()=>{
+  for (const args of [movie,show]) {
+    const document=currentFlux({streams:fluxMenu,isTv:args===show});
+    const probe=(_,url)=>url.endsWith('/chunk.ts') ? segmentReply() : hlsReply(mediaPlaylist);
+    const {result,requests}=await run('latestmovies',args,{document,probe,noBrowser:true});
+    assert.deepEqual(result.map(x=>[x.subServer,x.url]),fluxMenu.map(x=>[x.label,x.url]));
+    assert.ok(result.every(x=>x.streamType==='hls' && !x.headers.Range));
+    assert.equal(requests.length,10);
+  }
+});
+
+test('LatestMovies keeps late results instead of dropping a slow working mirror', {timeout:5500},async()=>{
+  const document=currentFlux({streams:fluxMenu,isTv:false});
+  let release;
+  const slow=new Promise(resolve=>{release=resolve;});
+  const probe=(_,url)=>{
+    if (url===mace.url) return slow;
+    if (url===blend.url) release(hlsReply(mediaPlaylist));
+    if (url===fennel.url) return hlsReply('<html>server unavailable</html>');
+    return url.endsWith('/chunk.ts') ? segmentReply() : hlsReply(mediaPlaylist);
+  };
+  const {result}=await run('latestmovies',movie,{document,probe});
+  assert.deepEqual(result.map(x=>x.subServer),['Juniper','Mace','Blend 1','Oregano']);
+});
+
+test('Mace and Fennel must return verified media and may not change host',async()=>{
+  for (const entry of [mace,fennel]) {
+    const document=currentFlux({streams:[entry],isTv:false});
+    for (const failure of ['empty','external','wrong-file','denied']) {
+      const probe=(_,url)=>{
+        if (url!==entry.url) return segmentReply(404);
+        if (failure==='denied') return {ok:false,status:403};
+        if (failure==='empty') return hlsReply('#EXTM3U');
+        return hlsReply(failure==='external' ? mediaPlaylist.replace('chunk.ts','https://media.example.org/clip.ts') : mediaPlaylist);
+      };
+      const {requests,result}=await run('latestmovies',movie,{document,probe});
+      assert.deepEqual(result,[]);
+      assert.ok(requests.every(([url])=>url.startsWith('https://api.latestmovies.net/')));
+    }
+  }
+});
+
+test('7Reels and BingeFlix wait for a delayed movie menu and still exit on the matching player',async()=>{
+  for (const [id,page,frame] of [['reels',reelsPage(),'https://vidy.st/movie/42'],
+    ['bingeflix',bingePage(),'https://vidsrc.sh/embed/movie/42']]) {
+    const calls=[];
+    const {result}=await run(id,movie,{page,secondary,probe:bingeProbe,onVisit:opts=>calls.push(opts)});
+    assert.equal(calls.length,2);
+    assert.equal(calls[0].stopOnFirstMediaMatch,true);
+    assert.ok(new RegExp(calls[0].urlSniffRegex).test(frame));
+    assert.ok(calls[0].extraDelayAfterLoadMs>=5000 && calls[0].extraDelayAfterLoadMs<=calls[0].timeoutMs);
+    assert.equal(result[0].url,master);
+  }
+});

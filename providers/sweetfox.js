@@ -521,7 +521,10 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     if (watchMs < 500) return [];
     const alternate = typeof alternateFallback === 'function';
     const page = direct ? await loadFluxPage(path,deadline) : await render(path, alternate ? {
-      timeoutMs:watchMs,stopOnFirstMediaMatch:true,urlSniffRegex:playerPattern(id,tv,s,e),
+      // The server menu can mount after the page load event. Wake on the
+      // matching iframe immediately, with time for a late menu on slower phones.
+      timeoutMs:watchMs,extraDelayAfterLoadMs:Math.min(6000,watchMs),
+      stopOnFirstMediaMatch:true,urlSniffRegex:playerPattern(id,tv,s,e),
       evaluateJsAfterLoad:'(' + activePlayer.toString() + ')()'
     } : {
       timeoutMs:watchMs, extraDelayAfterLoadMs:Math.min(6000,watchMs), autoClickPlaySelectors:provider.click,
@@ -555,34 +558,17 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     }
     const denied = new Set();
     const queue = Array.from(candidates.values()).slice(0,6);
-    const labels = new Map(extra.map(row=>[playbackUrl(row.url),row]));
-    const verified = [];
-    let lookupEnd = deadline;
-    // Ordinary discovery returns the first successful batch. LatestMovies
-    // lists named choices on one host, so retain each result as checks finish.
+    if (declared) return await probeFlux(queue,title,subtitles,denied,deadline);
     while (queue.length) {
-      const budget = lookupEnd - Date.now();
+      const budget = deadline - Date.now();
       if (budget < 200) break;
-      // Check listed mirrors in order and stop on an access error.
-      if (declared && denied.size) break;
-      const batch = queue.splice(0,declared ? 1 : 3);
+      const batch = queue.splice(0,3);
       const timeout = queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget);
       const until = Date.now()+timeout;
-      const streams = await collectStreams(batch.map(async ({item,ext}) => {
-        const stream = await probe(item,ext,title,subtitles,denied,until);
-        const label = labels.get(item.url);
-        if (stream && label) {
-          stream.subServer = label.subServer;
-          if (stream.url === item.url && label.quality !== 'Auto') stream.quality = label.quality;
-        }
-        return stream;
-      }),timeout);
-      if (!streams.length) continue;
-      if (!declared) return streamChoices(streams);
-      if (!verified.length) lookupEnd = Math.min(lookupEnd,Date.now()+4000);
-      verified.push(...streams);
+      const streams = await collectStreams(batch.map(({item,ext})=>
+        probe(item,ext,title,subtitles,denied,until)),timeout);
+      if (streams.length) return streamChoices(streams);
     }
-    if (verified.length) return streamChoices(verified);
     if (alternate && !denied.size && page.finalUrl === site+path) {
       return await alternateFallback(page,{id,tv,s,e,title,deadline});
     }

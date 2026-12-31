@@ -25,6 +25,16 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.3.6
+
+LatestMovies recognizes Mace and Fennel alongside Juniper, Blend 1 and Oregano. A slow mirror keeps its place while the next check starts. Checks stop on access restrictions. A server name on the site alone does not qualify it for playback.
+
+7Reels and BingeFlix now allow more time for the server menu to appear after the page finishes loading. They can still start immediately when the matching player appears. When testing several plugins, enable one browser-based provider at a time. Android queues their browser requests, and two providers can return the same underlying stream.
+
+Live checks with *The Kid* (1921) returned a 480p playlist from both 7Reels → VidLink and BingeFlix → Server 7. The Kotlin parser accepted both results and FFmpeg decoded seven consecutive video frames from each. Both used VidLink. These were short desktop checks. Full playback on Android remains unverified.
+
+A second film listed five LatestMovies choices. The parser recognized all five when tested with generated media. Live playback of that film remains unverified. VidLink reported that the title was unavailable, and a separate live Blend 1 check returned HTTP 403.
+
 ### Version 0.3.5
 
 LatestMovies now uses the same Android client identifier for direct lookup, stream checks and playback. When an HLS quality fails, in-band captions no longer send the player back to the broken quality. The player keeps the master playlist for external audio and subtitles. The 7Reels and BingeFlix alternate players can now handle unencrypted fragmented MP4 playlists with same-origin initialization and media segments.

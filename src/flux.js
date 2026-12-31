@@ -64,7 +64,7 @@ function fluxSources(page) {
       /^https:\/\/api\.latestmovies\.net\/stream\/[A-Za-z0-9_-]{16,}\.m3u8(?:\?[^#"'<>\s]*)?$/.test(row.url);
     // These player entries have no file extension. Keep the exact published
     // address and use the provider's format hint only to start validation.
-    const play = (row.label==='Blend 1' || row.label==='Oregano') &&
+    const play = ['Blend 1','Oregano','Mace','Fennel'].includes(row.label) &&
       /^https:\/\/api\.latestmovies\.net\/v1\/play\/[A-Za-z0-9_-]{32,2048}$/.test(row.url);
     if (!juniper && !play) continue;
     const q = /\b(240|360|480|540|720|1080|1440|2160)p\b/i.exec(String(row.quality || ''));
@@ -85,4 +85,46 @@ async function fluxStart(playlist,text,headers,denied,hasBackup) {
 // Extensionless entries require verified startup media before listing.
 async function checkedFluxStart(playlist,text,headers,denied,hasBackup) {
   return await fluxStart(playlist,text,headers,denied,hasBackup)==='ready' ? 'ready' : 'bad';
+}
+
+// Give a slow server the rest of the discovery window while checking the
+// next one. A short per-server race used to discard late but playable links.
+async function probeFlux(queue,title,subtitles,denied,deadline) {
+  const ready = [], active = new Map();
+  let next = 0, startAfter = 0, end = Math.min(deadline,Date.now()+9500);
+  while (next<queue.length || active.size) {
+    const now = Date.now();
+    if (now>=end || denied.size) break;
+    const canStart = next<queue.length && active.size<3 && end-now>=200;
+    if (canStart && (!active.size || now>=startAfter)) {
+      const index = next++;
+      const {item,ext} = queue[index];
+      const request = probe(item,ext,title,subtitles,denied,end);
+      active.set(index,request.then(stream=>({index,stream})));
+      startAfter = now+750;
+    }
+    if (!active.size) break;
+    const pending = Array.from(active.values());
+    const wake = next<queue.length && active.size<3 && end-now>=200 ? Math.min(startAfter,end) : end;
+    let timer;
+    if (typeof setTimeout==='function') {
+      pending.push(new Promise(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(0,wake-now));}));
+    }
+    const result = await Promise.race(pending);
+    if (timer!==undefined) clearTimeout(timer);
+    if (!result) {
+      if (wake>=end) break;
+      startAfter = 0;
+      continue;
+    }
+    const {index,stream} = result;
+    active.delete(index);
+    if (!stream) continue;
+    const {item} = queue[index];
+    stream.subServer = item.subServer;
+    if (stream.url===item.url && item.quality!=='Auto') stream.quality = item.quality;
+    if (!ready.length) end = Math.min(end,Date.now()+4000);
+    ready[index] = stream;
+  }
+  return streamChoices(ready.filter(Boolean));
 }
