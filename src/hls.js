@@ -1,12 +1,7 @@
-// Check alternative HLS qualities without sending requests or player headers
-// to a different host. Relative child URLs use the master's own directory.
 function childPlaylist(base, uri) {
-  if (!uri || /[\\\s#]/.test(uri) || uri.startsWith('//')) return null;
+  const url = resolveMediaReference(base,uri);
   const origin = base.slice(0,base.indexOf('/',8));
-  const clean = base.split(/[?#]/)[0];
-  const url = uri.startsWith('/') ? origin + uri :
-    /^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : clean.slice(0,clean.lastIndexOf('/')+1) + uri;
-  if (!url.startsWith(origin + '/') || !isMediaLink(url) || url === base) return null;
+  if (!url || !url.startsWith(origin+'/')) return null;
   // Never mistake a segment, binary file, or page for a child manifest.
   if (/\.(?:m4s|mp4|webm|mkv|ts|aac|mp3|html?|png|js|jpg)(?:\?|$)/i.test(url)) return null;
   return url;
@@ -88,6 +83,9 @@ async function checkHls(url,text,headers,denied,checkStart) {
       // This lets the native player avoid a broken automatic quality switch.
       if (startup === 'ready' && variant.height && variants.length > 1) {
         const fixed = await checkStart.chooseFixed(variants,headers,denied);
+        // An adaptive player could start on the failed alternative. For a
+        // muxed stream, pin the verified rendition instead of handing it the master.
+        if (fixed === null) return {url:variant.url,quality:variant.height+'p'};
         return {url,fixed};
       }
       return {url};

@@ -10,7 +10,7 @@ const routes = [
     const slug = slugFor(title) || slugFor(originalTitle);
     return (tv ? '/tv/' : '/movies/') + id + '-' + (slug || (tv ? 'show':'movie')) +
       '?streaming=true' + (tv ? '&season=' + s + '&episode=' + e : '');
-  }],
+  },'waves'],
   ['aether','Aether','aether.st',false, function locate({id}) {
     return '/media/tmdb-movie-' + id;
   }],
@@ -36,7 +36,7 @@ const routes = [
     return tv ? '/watch/tv/' + id + '/' + s + '/' + e : '/watch/movie/' + id;
   }],
   ['cinewave','CineWave','watch.cinewave.qzz.io',false, async function locate({id}) {
-    const page = await render('/details/movie/' + id, {waitForSelector:'a[href^="/play/"]',timeoutMs:6700});
+    const page = await render('/details/movie/' + id, dynamicPage(7800));
     if (!page) return null;
     // Use only the movie's own play link. Related cards can point to different titles.
     const links = /<a\b[^>]*\shref=["'](\/play\/[a-zA-Z0-9%_+=.-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
@@ -52,11 +52,8 @@ const routes = [
     if (!title || !year) return null;
     // A plain HTTP request gets the trending list before the search has run.
     // The heading already contains the query while the results are empty.
-    // Wait for the actual movie row, then verify title AND year below.
-    const label = title.replace(/["\\\x00-\x1f\x7f]/g,c=>'\\'+c.charCodeAt(0).toString(16)+' ');
-    const page = await render('/en/search?q=' + encodeURIComponent(title), {
-      waitForSelector:'a.searchRow[href^="/en/watch-movie/"][aria-label="'+label+'" i]', timeoutMs:8500
-    });
+    // Let the client load, then validate both title and year on the result row.
+    const page = await render('/en/search?q=' + encodeURIComponent(title),dynamicPage(8500));
     if (!page) return null;
     return cardPath(page.html,title,year,
       /<a\b[^>]*\shref=["'](\/en\/watch-movie\/[a-z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi,
@@ -76,7 +73,8 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
     "const site = 'https://" + host + "';",
     helper || id==='waves' ? readFileSync('src/title.js','utf8') : '',
     helper ? readFileSync('src/' + helper + '.js','utf8') : '',
-    id === 'latestmovies' ? readFileSync('src/flux.js','utf8') : '',
+    id === 'latestmovies' ? readFileSync('src/flux.js','utf8') :
+      ['bingeflix','reels'].includes(id) ? readFileSync('src/alternate.js','utf8') : '',
     locate.toString(),
     readFileSync('src/hls.js','utf8'),
     readFileSync('src/runtime.js','utf8')

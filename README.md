@@ -25,6 +25,14 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Local changes under test
+
+7Reels and BingeFlix can use the VidLink player offered on the matching title page. The plugin checks the movie or episode ID, the playlist and the first three transport packets before returning an eligible stream. Probe ranges stay out of playback requests. 1Waves checks its visible Direct list for a matching film. LatestMovies can keep a verified quality when another rendition fails.
+
+On a desktop test with the Android QuickJS bindings, Chromium and the Kotlin stream parser, 7Reels returned a 480p HLS stream for *The Kid* (1921). FFmpeg decoded four consecutive live video frames. Sustained playback and playback on an Android phone remain unverified. Live episode checks returned no usable stream. BingeFlix timed out during the full check, although its secondary player worked in isolation.
+
+Run `node build.mjs` followed by `node --test tests/*.mjs`. If FFmpeg is installed, the tests also generate and decode a silent two-second HLS fixture locally. The suite does not contact live providers.
+
 ### Version 0.2.8
 
 All ten plugins identify HLS streams explicitly using the [Euthopiar provider](https://github.com/TheARCreactorGUY/Plugins/blob/main/providers/bingr.js) fields. The adaptive flag is set only for a master playlist. As in [TJ-Plugins’ CineJoy](https://github.com/TanveerForge/TJ-Plugins/blob/main/CineJoy/plugin.js), the plugin checks candidates before listing them. A denied playlist stays out of the results.

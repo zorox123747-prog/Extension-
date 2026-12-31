@@ -43,7 +43,7 @@ function readFluxDocument(page, url) {
     sniffedSubtitles:tracks.concat(page.sniffedSubtitles || [])};
 }
 
-async function loadFluxPage(path) {
+async function loadFluxPage(path,deadline) {
   if (!/^\/embed\/flux\?id=\d+&type=(?:movie|tv&s=\d+&e=\d+)$/.test(path)) return null;
   const url = site + path;
   const response = await fetch(url,{method:'GET',redirect:'manual'});
@@ -53,7 +53,9 @@ async function loadFluxPage(path) {
   const doc = readFluxDocument({html,finalUrl:url},url);
   if (!doc || doc.fluxRows) return doc;
   if (!/<(?:html|body)[\s>]/i.test(html) || typeof Browser === 'undefined') return null;
-  const page = await render(path,{timeoutMs:8500,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
+  const timeoutMs = Math.min(8500,deadline - Date.now() - 2500);
+  if (timeoutMs < 500) return null;
+  const page = await render(path,{timeoutMs,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
   return readFluxDocument(page,url);
 }
 
@@ -81,14 +83,11 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
   if (!first) return 'bad';
   const map = /^#EXT-X-MAP:[^\r\n]*?\bURI="([^"]+)"/m.exec(text.slice(0,first.index));
   const files = map ? [map[1],first[1].trim()] : [first[1].trim()];
-  const base = playlist.split(/[?#]/)[0];
   let status = 'ready';
   for (const uri of new Set(files)) {
     if (denied.has(origin)) return 'bad';
-    if (!uri || /[\s\\#]/.test(uri) || uri.startsWith('//')) return 'bad';
-    const url = uri.startsWith('/') ? origin+uri : /^[a-z][a-z0-9+.-]*:/i.test(uri) ?
-      uri : base.slice(0,base.lastIndexOf('/')+1)+uri;
-    if (!isMediaLink(url) || url === playlist) return 'bad';
+    const url = resolveMediaReference(playlist,uri);
+    if (!url) return 'bad';
     if (!url.startsWith(origin+'/')) { status = 'unknown'; continue; }
     // BYTERANGE may start partway through a shared media file. Do not
     // request unrelated bytes or download the whole file in the JS engine.
@@ -96,17 +95,27 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
     const opts = {method:'GET',redirect:'manual',headers:Object.assign({},headers,{Range:'bytes=0-1023'})};
     const response = await fetchHlsPart(url,opts,denied,hasBackup);
     if (!response || denied.has(origin)) return 'bad';
+    if (response.headers.get('cf-mitigated')) {
+      denied.add(origin);
+      return 'bad';
+    }
     if (response.status === 416) { status = 'unknown'; continue; }
     if (!response.ok || ![200,206].includes(response.status) || (response.url && response.url !== url)) return 'bad';
     const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const size = response.headers.get('content-length');
     if (size === '0' || /^(?:text\/(?:html|xml)|application\/(?:json|xml|xhtml\+xml))/.test(mime)) return 'bad';
-    if (response.status === 206 && !/^bytes 0-\d+\/(?:\d+|\*)$/i.test(response.headers.get('content-range') || '')) return 'bad';
+    const isTs = mime === 'video/mp2t' || /\.ts(?:\?|$)/i.test(url);
+    const range = /^bytes 0-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('content-range') || '');
+    if (response.status === 206 && (!range || (range[2] !== '*' && Number(range[1]) >= Number(range[2])))) return 'bad';
+    // A transport stream has to contain at least one 188-byte packet.
+    // The reported total and the length of a partial response are different.
+    const total = response.status === 206 ? range[2] : size;
+    if (isTs && total != null && Number(total) < 188) return 'bad';
     // Yggdrasil keeps binary video bodies out of QuickJS. Other responses
     // are available as bytes, including error pages with an incorrect MIME.
     if (/^video\//.test(mime)) continue;
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!bytes.length) return 'bad';
+    if (!bytes.length || (isTs && bytes.length < 188)) return 'bad';
     const prefix = String.fromCharCode.apply(null,bytes.subarray(0,128)).trim();
     if (/^(?:<|[\[{]|#EXTM3U|access denied|forbidden|not found)/i.test(prefix)) return 'bad';
     if (bytes.length < 8) return 'bad';
@@ -114,7 +123,7 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
   return status;
 }
 
-// Keep the original adaptive stream. A separate fixed option should offer
+// Return null if the master points to an unusable alternative. Otherwise offer
 // a lower data rate, preferably AVC at up to 720p, if the host provides it.
 fluxStart.chooseFixed = async function(variants,headers,denied) {
   const first = variants[0];
@@ -130,10 +139,14 @@ fluxStart.chooseFixed = async function(variants,headers,denied) {
   if (!alt) return first;
   async function verify() {
     const res = await fetchHlsPart(alt.url,{method:'GET',redirect:'manual',headers},denied,true);
-    if (expired || !res || !res.ok || res.status !== 200 || (res.url && res.url !== alt.url)) return first;
+    if (expired) return first;
+    if (!res || !res.ok || res.status !== 200 || (res.url && res.url !== alt.url)) return null;
     const body = (await res.text()).trim();
-    if (expired || !fullMediaPlaylist(body)) return first;
-    return await fluxStart(alt.url,body,headers,denied,true) === 'ready' ? alt : first;
+    if (expired) return first;
+    if (!fullMediaPlaylist(body)) return null;
+    const status = await fluxStart(alt.url,body,headers,denied,true);
+    if (status === 'bad') return null;
+    return status === 'ready' ? alt : first;
   }
   // This lookup is optional. Do not let it consume the main discovery deadline.
   let timer, expired = false;
@@ -150,15 +163,10 @@ fluxStart.chooseFixed = async function(variants,headers,denied) {
 function locate({id,tv,s,e}) {
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }
-// Check alternative HLS qualities without sending requests or player headers
-// to a different host. Relative child URLs use the master's own directory.
 function childPlaylist(base, uri) {
-  if (!uri || /[\\\s#]/.test(uri) || uri.startsWith('//')) return null;
+  const url = resolveMediaReference(base,uri);
   const origin = base.slice(0,base.indexOf('/',8));
-  const clean = base.split(/[?#]/)[0];
-  const url = uri.startsWith('/') ? origin + uri :
-    /^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : clean.slice(0,clean.lastIndexOf('/')+1) + uri;
-  if (!url.startsWith(origin + '/') || !isMediaLink(url) || url === base) return null;
+  if (!url || !url.startsWith(origin+'/')) return null;
   // Never mistake a segment, binary file, or page for a child manifest.
   if (/\.(?:m4s|mp4|webm|mkv|ts|aac|mp3|html?|png|js|jpg)(?:\?|$)/i.test(url)) return null;
   return url;
@@ -240,6 +248,9 @@ async function checkHls(url,text,headers,denied,checkStart) {
       // This lets the native player avoid a broken automatic quality switch.
       if (startup === 'ready' && variant.height && variants.length > 1) {
         const fixed = await checkStart.chooseFixed(variants,headers,denied);
+        // An adaptive player could start on the failed alternative. For a
+        // muxed stream, pin the verified rendition instead of handing it the master.
+        if (fixed === null) return {url:variant.url,quality:variant.height+'p'};
         return {url,fixed};
       }
       return {url};
@@ -262,6 +273,52 @@ function isMediaLink(url, pattern) {
   return !pattern || pattern.test(parts[2]);
 }
 
+// Use the same URL for the probe and native playback. The Android player
+// treats a literal pipe as an inline header separator and escapes brackets.
+// Preserve query order, repeated parameters and existing percent escapes.
+function playbackUrl(raw) {
+  if (!isMediaLink(raw)) return null;
+  const value = raw.split('#')[0];
+  if (/\|[^&|?]*=/.test(value)) return null;
+  const start = value.indexOf('/',8);
+  const origin = value.slice(0,start).toLowerCase();
+  const query = value.indexOf('?',start);
+  const path = value.slice(start+1,query<0 ? value.length : query);
+  const out = [];
+  for (const part of path.split('/')) {
+    const dot = part.replace(/%2e/gi,'.');
+    if (dot === '..') {
+      if (!out.length) return null;
+      out.pop();
+    } else if (dot !== '.') out.push(part);
+  }
+  if (/^(?:\.|%2e){1,2}$/i.test(path.slice(path.lastIndexOf('/')+1))) out.push('');
+  const clean = (origin+'/'+out.join('/')+(query<0 ? '' : value.slice(query)))
+    .replace(/\|/g,'%7C').replace(/\[/g,'%5B').replace(/\]/g,'%5D');
+  return isMediaLink(clean) ? clean : null;
+}
+
+// Resolve a media reference against the URL of its
+// containing document. QuickJS here does not resolve dot segments.
+function resolveMediaReference(base,uri) {
+  if (!uri || /[\\\s#]/.test(uri) || uri.startsWith('//')) return null;
+  const origin = base.slice(0,base.indexOf('/',8));
+  const clean = base.split(/[?#]/)[0];
+  const raw = uri.startsWith('/') ? origin+uri :
+    uri.startsWith('?') ? clean+uri :
+    /^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : clean.slice(0,clean.lastIndexOf('/')+1)+uri;
+  const url = playbackUrl(raw);
+  return url === base ? null : url;
+}
+
+// Some installed Android versions send a literal Kotlin placeholder to
+// querySelector and never finish a selector/text wait. Use the resolver's
+// bounded media wait for dynamic pages and check the resulting HTML ourselves.
+function dynamicPage(timeoutMs) {
+  return {timeoutMs,extraDelayAfterLoadMs:3500,stopOnFirstMediaMatch:false,
+    urlSniffRegex:'\\.(?:m3u8|mpd|mp4|mkv)(?:[?#]|$)'};
+}
+
 async function render(path, options) {
   if (!path || !/^\/[^/\\]/.test(path)) return null;
   const target = site + path;
@@ -269,6 +326,11 @@ async function render(path, options) {
     url:target, autoClickPlaySelectors:false, autoClickServers:false
   }, options));
   if (!page || page.error) return null;
+  // WebView can escape angle brackets in the serialized outerHTML. The
+  // installed bridge restores quotes but leaves these escapes in place.
+  if (typeof page.html==='string' && !page.html.includes('<') && /\\u003c/i.test(page.html)) {
+    page.html=page.html.replace(/\\u003c/gi,'<').replace(/\\u003e/gi,'>').replace(/\\u0026/g,'&');
+  }
   const current = page.finalUrl || target;
   const key = u => u.split('?')[0].replace(/\/$/,'');
   if (key(current) !== key(target)) {
@@ -285,7 +347,7 @@ async function render(path, options) {
     const expected = values(target), actual = values(current);
     if (expected.length && (!actual.length || actual.some(v=>v !== expected[0]))) return null;
   }
-  if (site === 'https://cinejoy.pk' && /<title[^>]*>\s*(?:50[0234]\b|service unavailable|bad gateway)/i.test(page.html || '')) return null;
+  if (site === 'https://cinejoy.pk' && (page.jsResult === 'service-unavailable' || /<title[^>]*>\s*(?:50[0234]\b|service unavailable|bad gateway)/i.test(page.html || ''))) return null;
   if (site === 'https://aether.st' && page.jsResult === 'verification-required') return null;
   if (/<title[^>]*>\s*(?:Just a moment|Access denied|Attention Required|Sign in|Not found|404\b)/i.test(page.html || '')) return null;
   return page;
@@ -313,10 +375,11 @@ function safeHeaders(source) {
 function captions(page, media) {
   const seen = new Set(), subs = [];
   for (const track of (page.sniffedSubtitles || []).concat(media)) {
-    if (!track || !isMediaLink(track.url,subtitlePath) || seen.has(track.url)) continue;
-    seen.add(track.url);
+    const url = track && playbackUrl(track.url);
+    if (!url || !isMediaLink(url,subtitlePath) || seen.has(url)) continue;
+    seen.add(url);
     const language = String(track.lang || track.language || track.name || 'und').slice(0,64);
-    subs.push({url:track.url,language,headers:safeHeaders(track.headers)});
+    subs.push({url,language,headers:safeHeaders(track.headers)});
     if (subs.length === 30) break;
   }
   return subs;
@@ -332,6 +395,9 @@ function mediaFormat(item) {
   // Android's resolver can return an HLS manifest as an untyped URL.
   // probe() still checks the actual playlist before exposing it to playback.
   if (/\/(?:master|playlist|index)\.txt$/i.test(path)) return 'm3u8';
+  // WebView can report the request before it has a response MIME type.
+  // Keep this limited to playlist names and require a valid HLS body in probe().
+  if (site === 'https://www.1waves.gd' && !item.mimeType && /\/hls\/(?:master|playlist|index)$/i.test(path)) return 'm3u8';
   if (/\.(?:ts|m4s|vtt|srt|ass|aac|mp3|html?|js|css|webp|png|jpg)$/i.test(path)) return null;
   const mime = String(item.mimeType || '').split(';')[0].trim().toLowerCase();
   if (/^(?:application|audio)\/(?:x-|vnd\.apple\.)?mpegurl$/.test(mime)) return 'm3u8';
@@ -372,8 +438,8 @@ async function probe(item, ext, title, subtitles, denied) {
     if ([301,302,307,308].includes(res.status)) {
       // One same-origin canonical redirect only. No cross-site header forwarding.
       const location = res.headers.get('location') || '';
-      const next = /^\/[^/]/.test(location) ? origin + location : location;
-      if (!next.startsWith(origin + '/') || !isMediaLink(next) || next === url) return null;
+      const next = playbackUrl(/^\/[^/]/.test(location) ? origin + location : location);
+      if (!next || !next.startsWith(origin + '/') || next === url) return null;
       url = next;
       res = await request(options);
       if (res.url && res.url !== url) return null;
@@ -386,7 +452,9 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
-        const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart : null;
+        const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart :
+          typeof item.checkStart === 'function' ? item.checkStart :
+          typeof wavesStart === 'function' ? wavesStart : null;
         const selection = await checkHls(url,text,headers,denied,checkStart);
         if (!selection) return null;
         isAdaptive = selection.url === url && /^#EXT-X-STREAM-INF:/m.test(text);
@@ -412,6 +480,9 @@ async function probe(item, ext, title, subtitles, denied) {
 // currentSrc is a DOM property, so it may be missing from outerHTML.
 // Read only a single ordinary movie player on the title page.
 function activePlayer() {
+  // CineJoy may display a server error inside an HTTP 200 document.
+  if (typeof location !== 'undefined' && location.hostname === 'cinejoy.pk' &&
+      /\b50[0234]\s+Something went wrong\b/i.test((document.body?.innerText || '').slice(0,500))) return 'service-unavailable';
   if (typeof location !== 'undefined' && location.hostname === 'aether.st') {
     for (const heading of document.querySelectorAll('h2')) {
       if (heading.getClientRects().length && /^Are you a robot/i.test(heading.textContent.trim())) return 'verification-required';
@@ -439,14 +510,21 @@ function playerSources(page) {
   if (typeof page.jsResult === 'string' && page.jsResult.length <= 24576) {
     try {
       const url = decodeURIComponent(page.jsResult);
-      if (isMediaLink(url,videoPath)) list.push({url,headers:{Referer:site+'/'}});
+      if (mediaFormat({url})) list.push({url,headers:{Referer:site+'/'}});
     } catch (_) { /* Keep checking declared sources. */ }
+  }
+  let base = page.finalUrl || site+'/';
+  const declared = /<base\b[^>]*\shref\s*=\s*["']([^"']*)["']/i.exec(html);
+  if (declared && declared[1]) {
+    const resolved = resolveMediaReference(base,declared[1].replace(/&amp;/gi,'&'));
+    base = resolved && resolved.startsWith(site+'/') ? resolved : null;
   }
   for (const tag of tags) {
     const src = /\ssrc\s*=\s*["']([^"']+)["']/i.exec(tag);
     if (!src) continue;
     const value = src[1].replace(/&amp;/gi,'&');
-    const url = value.startsWith('//') ? 'https:' + value : value.startsWith('/') ? site + value : value;
+    const url = value.startsWith('//') ? 'https:' + value :
+      /^https:\/\//i.test(value) ? value : base && resolveMediaReference(base,value);
     const type = /\stype\s*=\s*["']([^"']+)["']/i.exec(tag);
     if (isMediaLink(url)) list.push({url,mimeType:type && type[1],headers:{Referer:site+'/'}});
   }
@@ -547,12 +625,21 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const path = await locate({id,tv,s,e,title,year,originalTitle});
     if (!path) return [];
     const direct = typeof fluxSources === 'function';
-    const page = direct ? await loadFluxPage(path) : await render(path, {
-      timeoutMs:9800, extraDelayAfterLoadMs:6000, autoClickPlaySelectors:provider.click,
+    // Reserve time for stream checks after the title lookup.
+    const watchMs = Math.min(9800,deadline - Date.now() - 2500);
+    if (watchMs < 500) return [];
+    const alternate = typeof alternateFallback === 'function';
+    const page = direct ? await loadFluxPage(path,deadline) : await render(path, alternate ? {
+      timeoutMs:watchMs,stopOnFirstMediaMatch:true,urlSniffRegex:playerPattern(id,tv,s,e),
+      evaluateJsAfterLoad:'(' + activePlayer.toString() + ')()'
+    } : {
+      timeoutMs:watchMs, extraDelayAfterLoadMs:Math.min(6000,watchMs), autoClickPlaySelectors:provider.click,
       evaluateJsAfterLoad:'(' + activePlayer.toString() + ')()',
       // 1Waves preloads a screen-sharing demo before its player has initialized.
       stopOnFirstMediaMatch:site !== 'https://www.1waves.gd',
-      urlSniffRegex:site === 'https://www.1waves.gd' ? '\\.(?:m3u8|mpd|mp4|mkv)(?:[?#]|$)' : '\\.(?:m3u8|mpd|mp4|mkv|webm)(?:[?#]|$)'
+      urlSniffRegex:site === 'https://www.1waves.gd'
+        ? '^https://[^?#]+(?:\\.(?:m3u8|mpd|mp4|mkv)|/(?:master|playlist|index)\\.txt|/hls/(?:master|playlist|index))(?:[?#]|$)'
+        : '\\.(?:m3u8|mpd|mp4|mkv|webm)(?:[?#]|$)'
     });
     if (!page) return [];
     const media = (page.sniffedMedia || []).concat((page.sniffedUrls || []).map(url => ({url})));
@@ -565,16 +652,19 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const players = extra.concat(playerSources(page));
     const declared = direct && Array.isArray(page.fluxRows);
     for (const item of declared ? extra : players.concat(media)) {
-      const ext = mediaFormat(item);
+      const url = item && playbackUrl(item.url);
+      if (!url) continue;
+      const normalized = url === item.url ? item : Object.assign({},item,{url});
+      const ext = mediaFormat(normalized);
       if (!ext) continue;
-      const prev = candidates.get(item.url);
+      const prev = candidates.get(url);
       if (!prev || (item.headers && !prev.network)) {
-        candidates.set(item.url,{item,ext,network:!players.includes(item)});
+        candidates.set(url,{item:normalized,ext,network:!players.includes(item)});
       }
     }
     const denied = new Set();
     const queue = Array.from(candidates.values()).slice(0,6);
-    const labels = new Map(extra.map(row=>[row.url,row]));
+    const labels = new Map(extra.map(row=>[playbackUrl(row.url),row]));
     // If all three early requests fail, do not discard the next playable
     // candidate. Try at most two batches and never wait for the second
     // when the first has already produced a usable result.
@@ -604,6 +694,14 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
         }
         return Array.from(out.values());
       }
+    }
+    if (alternate && !denied.size && page.finalUrl === site+path) {
+      return await alternateFallback(page,{id,tv,s,e,title,deadline});
+    }
+    if (!tv && typeof wavesDirect === 'function' && !denied.size &&
+        page.finalUrl === site+path && (/<iframe\b/i.test(page.html || '') ||
+        media.some(item=>item && /\/screenshare\.webm(?:[?#]|$)/i.test(item.url)))) {
+      return await wavesDirect({id,path,title,year,deadline,denied,subtitles});
     }
     return [];
   } catch (_) {

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {execFileSync,spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import vm from 'node:vm';
 
 const {scrapers} = JSON.parse(readFileSync('manifest.json'));
@@ -29,10 +32,11 @@ const play = '<a href="/play/other">Trailer</a><a href="/play/example"><svg></sv
 async function run(id,args=movie,options={}) {
   const requests=[], visits=[];
   const context = {
-    setTimeout,clearTimeout,module:{exports:{}}, TMDB_API_KEY:options.cached ? "fixture" : "",
+    setTimeout,clearTimeout,Date:options.clock||Date,module:{exports:{}}, TMDB_API_KEY:options.cached ? "fixture" : "",
     Browser: {async resolve(params) {
       visits.push(params.url);
       if (options.onVisit) options.onVisit(params);
+      if (params.url.startsWith('https://vidlink.pro/')) return {finalUrl:params.url,...options.secondary};
       if (params.urlSniffRegex) {
         const matcher=new RegExp(params.urlSniffRegex,'i');
         assert.ok(matcher.test(master));
@@ -41,10 +45,18 @@ async function run(id,args=movie,options={}) {
           assert.ok(!matcher.test('https://www.1waves.gd/assets/screenshare.webm'));
         }
       }
+      if (id==='waves' && params.url.includes('?download=')) {
+        const visible={getClientRects:()=>[{}],closest:()=>null};
+        const document={querySelectorAll:sel=>sel==='h2'?[{...visible,innerText:'Download Links'}]:
+          (options.files||[]).map(link=>({...visible,...link}))};
+        const jsResult=vm.runInNewContext(params.evaluateJsAfterLoad,{document});
+        return {finalUrl:params.url,jsResult,...options.directPage};
+      }
       if (params.url.includes('/details/')) return {html:options.play ?? play};
       if (params.url.includes('/en/search')) return {html:options.row ?? row};
       const jsResult = options.videos ? vm.runInNewContext(params.evaluateJsAfterLoad,{
-        document:{querySelectorAll:()=>options.videos}
+        location:{hostname:new URL(params.url).hostname},
+        document:{body:{innerText:options.body||''},querySelectorAll:sel=>sel==='video'?options.videos:[]}
       }) : undefined;
       return {finalUrl:params.url, jsResult, sniffedMedia:[{url:master,headers}],
         sniffedUrls:[master,caption.url],sniffedSubtitles:[caption], ...options.page};
@@ -87,7 +99,7 @@ for (const {id,name,supportedTypes} of scrapers) {
   test(name+' routes the chosen movie and returns a checked playlist once',async()=>{
     const {result,visits,requests}=await run(id);
     assert.equal(visits.at(-1),'https://'+paths[id][0]);
-    assert.equal(requests.length,1);
+    assert.equal(requests.length,id==='waves'?2:1);
     assert.equal(requests[0][1].redirect,'manual');
     assert.equal(result.length,1);
     assert.equal(result[0].url,master);
@@ -210,6 +222,22 @@ test('one HTML video source can be checked when Android reports no media request
     assert.equal((await run('waves',movie,{page:{...page,html}})).result.length,0);
   }
 });
+test('1Waves captures named HLS requests and checks their content before playback',async()=>{
+  let matcher;
+  const onVisit=params=>{matcher=new RegExp(params.urlSniffRegex,'i')};
+  for (const path of ['master.txt?x=1','hls/playlist?x=2','hls/index']) {
+    const url='https://cdn.example.org/'+path;
+    const page={sniffedMedia:[],sniffedUrls:[url]};
+    const {result}=await run('waves',movie,{page,onVisit});
+    assert.ok(matcher.test(url));
+    assert.equal(result[0].url,url);
+    assert.equal((await run('waves',movie,{page,reply:{text:async()=>'<html>Unavailable</html>'}})).result.length,0);
+  }
+  for (const path of ['readme.txt','hls/segment.ts','watch?file=video.mp4','watch_party/media/screenshare.webm']) {
+    assert.ok(!matcher.test('https://www.1waves.gd/'+path));
+  }
+});
+
 test('the 1Waves screenshare demo never becomes a playable source',async()=>{
   const page={sniffedMedia:[{url:'https://www.1waves.gd/assets/screenshare.webm'}],sniffedUrls:[]};
   const {requests,result}=await run('waves',movie,{page});
@@ -292,10 +320,10 @@ test('all ten providers keep the real player URL when stale requests fail',async
   for(const {id} of scrapers) {
     const page={html:'<video src="'+master+'"></video>',sniffedMedia:[],sniffedUrls:[
       'https://cdn.example.org/dead1.m3u8','https://cdn.example.org/dead2.m3u8','https://cdn.example.org/dead3.m3u8']};
-    const probe=async (init,url)=>url===master?{ok:true,status:200,text:async()=>stream}:{ok:false,status:404};
+    const probe=async (init,url)=>url===master||init.method==='HEAD'?{ok:true,status:200,text:async()=>stream}:{ok:false,status:404};
     const {result,requests}=await run(id,movie,{page,probe});
     assert.deepEqual(result.map(r=>r.url),[master],id);
-    assert.equal(requests.length,3);
+    assert.equal(requests.length,id==='waves'?4:3);
   }
 });
 test('checked HLS text playlists work without treating HTML as video',async()=>{
@@ -362,13 +390,13 @@ test('LatestMovies rejects a different episode, ID, host or server',async()=>{
   page.sniffedUrls=[master];
   assert.equal((await run('latestmovies',show,{page})).requests.length,0);
 });
-test('all providers can recover when the first three links are stale, at most six probes',async()=>{
+test('all providers can recover when the first three links are stale, at most six playlist probes',async()=>{
   const urls=Array.from({length:8},(_,i)=>'https://cdn.example.org/stream'+i+'.m3u8');
   const page={sniffedMedia:[],sniffedUrls:urls};
   for (const {id} of scrapers) {
-    const probe=(opts,url)=>url===urls[4]?{status:200,ok:true,text:async()=>stream}:{status:404,ok:false};
+    const probe=(opts,url)=>opts.method==='HEAD'||url===urls[4]?{status:200,ok:true,text:async()=>stream}:{status:404,ok:false};
     const {result,requests}=await run(id,movie,{page,probe});
-    assert.equal(requests.length,6,id);
+    assert.equal(requests.filter(([,opts])=>opts.method!=='HEAD').length,6,id);
     assert.deepEqual(result.map(r=>r.url),[urls[4]],id);
   }
   for (const status of [401,403,429]) {
@@ -421,11 +449,13 @@ test('LatestMovies rejects audio-only, untrusted child URLs and HTML in place of
   }
 });
 
-test('Koddo waits for a result row instead of matching the search heading',async()=>{
+test('Koddo lets search results render without using native selector polling',async()=>{
   const observed=[];
   const {result}=await run('koddo',movie,{onVisit:p=>observed.push(p)});
   assert.equal(observed[0].waitForText,undefined);
-  assert.equal(observed[0].waitForSelector,'a.searchRow[href^="/en/watch-movie/"][aria-label="Red Kite" i]');
+  assert.equal(observed[0].waitForSelector,undefined);
+  assert.equal(observed[0].extraDelayAfterLoadMs,3500);
+  assert.ok(observed[0].urlSniffRegex);
   assert.equal(result.length,1);
 });
 test('ApexMovies accepts relative movie cards with extra attributes, never an external card',async()=>{
@@ -542,6 +572,7 @@ for (const {id,name} of scrapers) {
   test(name+' switches to a valid muxed playlist after a network failure and rejects dead hosts',async()=>{
     for (const failure of ['disconnect',404,403,429,'html','bad']) {
       const probe=async (opts,url)=>{
+        if (opts.method==='HEAD') return {ok:true,status:200};
         if (url===master) return hlsReply(hlsMaster);
         if (url.endsWith('low.m3u8')) return hlsReply(mediaPlaylist);
         if (failure==='disconnect') throw new Error('Network closed');
@@ -577,7 +608,7 @@ test('A single rendition without a resolution must also have a readable video pl
       ? hlsReply('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nindex.m3u8')
       : status===200 ? hlsReply(mediaPlaylist) : {status,ok:false};
     const {requests,result}=await run('waves',movie,{probe});
-    assert.deepEqual(requests.map(r=>r[0]),[master,'https://media.example.org/hls/index.m3u8']);
+    assert.deepEqual(requests.filter(([,opts])=>opts.method!=='HEAD').map(r=>r[0]),[master,'https://media.example.org/hls/index.m3u8']);
     assert.equal(result.length,status===200 ? 1 : 0);
   }
 });
@@ -661,7 +692,9 @@ test('LatestMovies does not replace a checked rendition with a broken lower qual
       return url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist);
     });
     assert.ok(requests.at(-1)[0].endsWith('bad.ts'));
-    assert.deepEqual(result.map(r=>r.url),[fluxUrl,fluxUrl.replace('example_public_video','high')]);
+    assert.deepEqual(result.map(r=>[r.url,r.quality,r.isAdaptive]),[
+      [fluxUrl.replace('example_public_video','high'),'1080p',false]]);
+    assert.equal(result[0].headers.Range,undefined);
   }
 });
 test('LatestMovies prefers a checked AVC fallback over HEVC on a high-bitrate master',async()=>{
@@ -685,4 +718,323 @@ test('LatestMovies identifies the adaptive master and independent lower renditio
   const {result}=await fluxPlayback((opts,url)=>url===fluxUrl ? hlsReply(hlsMaster) :
     url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist));
   assert.deepEqual(result.map(r=>[r.streamType,r.isAdaptive]),[['hls',true],['hls',false]]);
+});
+
+test('LatestMovies rejects verification challenges and impossible transport stream lengths even with video MIME',async()=>{
+  for (const [challenge,range,expected] of [
+    ['challenge','bytes 0-1023/5000',0],
+    [null,'bytes 0-23/24',0],
+    [null,'bytes 0-1023/500',0],
+    [null,'bytes 0-187/188',1],
+    [null,'bytes 0-1023/5000',1]
+  ]) {
+    const reply=segmentReply();
+    const get=reply.headers.get;
+    reply.headers.get=k=>k==='cf-mitigated'?challenge:k==='content-range'?range:get(k);
+    const {result}=await fluxPlayback((opts,url)=>url===chunkUrl ? reply : hlsReply(mediaPlaylist));
+    assert.equal(result.length,expected);
+  }
+});
+
+test('LatestMovies pins checked video when the alternative playlist is broken',async()=>{
+  for(const response of [{ok:false,status:410}, hlsReply('<html>unavailable</html>'),
+    hlsReply('#EXTM3U\n#EXT-X-ENDLIST'),{ok:false,status:429}]) {
+    const {result,requests}=await fluxPlayback((opts,url)=>{
+      if(url===fluxUrl) return hlsReply(hlsMaster);
+      if(url===chunkUrl) return segmentReply();
+      if(url.endsWith('low.m3u8')) return response;
+      return hlsReply(mediaPlaylist);
+    });
+    assert.equal(requests.length,4);
+    assert.deepEqual(result.map(x=>[x.url,x.isAdaptive,x.streamType,x.quality]),[
+      [fluxUrl.replace('example_public_video','high'),false,'hls','1080p']]);
+  }
+});
+
+test('1Waves falls back if the first rendition has a missing initialization file',async()=>{
+  const body='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=854x480\nlow.m3u8';
+  const probe=async(init,url)=>{
+    if (init.method==='HEAD') return url.endsWith('/init.mp4')?{ok:false,status:404}:{ok:true,status:200};
+    return {ok:true,status:200,text:async()=>url===master?body:url.endsWith('/high.m3u8')?
+      stream.replace('#EXTINF','#EXT-X-MAP:URI="init.mp4"\n#EXTINF'):stream};
+  };
+  const {result,requests}=await run('waves',movie,{probe});
+  assert.ok(requests.some(([url])=>url.endsWith('/init.mp4')));
+  assert.equal(result[0].url,'https://media.example.org/hls/low.m3u8');
+});
+
+const wavesEmpty={html:'<iframe></iframe>',sniffedMedia:[],sniffedUrls:[]};
+function listedFile(height) {
+  const name='Red.Kite.2024.'+height+'p.BluRay.mkv';
+  return {href:'https://a.111477.xyz/movies/Red%20Kite%20(2024)/'+name,innerText:name+' (1.20 GB)'};
+}
+const wavesFiles=[listedFile(1080),listedFile(720)];
+function seekable(overrides={}) {
+  const meta={'content-type':'video/x-matroska','content-length':'123456789','accept-ranges':'bytes',...overrides};
+  return {ok:true,status:200,headers:{get:k=>meta[k]}};
+}
+test('1Waves checks a visible Direct movie file only after playback lookup fails',async()=>{
+  const {visits,requests,result}=await run('waves',movie,{page:wavesEmpty,files:wavesFiles,
+    probe:(opts,url)=>url===wavesFiles[0].href?{ok:false,status:404}:seekable()});
+  assert.deepEqual(visits,['https://'+paths.waves[0],'https://www.1waves.gd/movies/42-red-kite?download=true&id=42&type=movie']);
+  assert.equal(requests.length,2);
+  for(const [,opts] of requests) {
+    assert.equal(opts.method,'HEAD');
+    assert.equal(opts.redirect,'manual');
+    assert.deepEqual(Object.keys(opts.headers),[]);
+  }
+  assert.deepEqual(result.map(r=>[r.url,r.quality,r.format]),[[wavesFiles[1].href,'720p','mkv']]);
+  assert.equal((await run('waves',movie,{files:wavesFiles})).visits.length,1);
+  assert.equal((await run('waves',show,{page:wavesEmpty,files:wavesFiles})).visits.length,1);
+});
+test('1Waves Direct rejects a mismatched page, hidden or unrelated files and unknown hosts',async()=>{
+  const file=wavesFiles[0];
+  const files=[{...file,closest:()=>true},{...file,getClientRects:()=>[]},{...file,innerText:'Something else'},
+    ...['2023','2022'].map(y=>({...file,href:file.href.replaceAll('2024',y),innerText:file.innerText.replace('2024',y)})),
+    {...file,href:file.href.replace('111477.xyz','111477.xyz.example.org')},
+    {...file,href:file.href+'.html'},{...file,href:file.href.replace('Red%20Kite','Other')}];
+  for (const opts of [{files},{files:wavesFiles,directPage:{finalUrl:'https://www.1waves.gd/movies/43-red-kite?download=true&id=43&type=movie'}},
+    {files:wavesFiles,directPage:{html:'<title>Access denied</title>'}}]) {
+    const {requests,result}=await run('waves',movie,{page:wavesEmpty,...opts});
+    assert.deepEqual(requests,[]);
+    assert.deepEqual(result,[]);
+  }
+});
+test('1Waves Direct stops on denial and never offers error pages or nonseekable downloads',async()=>{
+  for(const status of [401,403,429]){
+    const {requests,result}=await run('waves',movie,{page:wavesEmpty,files:wavesFiles,probe:()=>({status,ok:false})});
+    assert.equal(requests.length,1);
+    assert.deepEqual(result,[]);
+  }
+  for(const reply of [seekable({'content-type':'text/html'}),seekable({'accept-ranges':'none'}),
+    seekable({'content-length':'1024'}),{status:302,ok:false},{status:405,ok:false}]){
+    const {result}=await run('waves',movie,{page:wavesEmpty,files:wavesFiles,probe:()=>reply});
+    assert.deepEqual(result,[]);
+  }
+});
+
+test('CineJoy ignores stale media on the rendered 500 screen',async()=>{
+  const options={videos:[],body:'500\nSomething went wrong\nThis page failed to load.'};
+  assert.equal((await run('cinejoy',movie,options)).requests.length,0);
+  assert.equal((await run('cinejoy',movie,{...options,body:'500 Days of Summer'})).result.length,1);
+});
+test('Slow search leaves a validation window and skips an expired browser visit',async()=>{
+  for(const elapsed of [7800,15900]){
+    let now=0;
+    const calls=[];
+    const {visits}=await run('koddo',movie,{clock:{now:()=>now},onVisit:opts=>{
+      calls.push(opts);now=elapsed;
+    }});
+    if(elapsed===7800) assert.equal(calls[1].timeoutMs,8200);
+    else assert.equal(visits.length,1);
+  }
+});
+test('LatestMovies skips an expensive browser fallback after a slow document',async()=>{
+  let now=0;
+  const {visits,result}=await run('latestmovies',movie,{clock:{now:()=>now},document:async url=>{
+    now=15900;return {url,status:200,ok:true,text:async()=>'<html></html>'};
+  }});
+  assert.deepEqual(visits,[]);
+  assert.deepEqual(result,[]);
+});
+
+test('native player and probe use the same URL without splitting query data into headers',async()=>{
+  const raw='https://media.example.org/hls/./sub/../main.m3u8?list[0]=a|b&lang=en&lang=hi&v=%2F#start';
+  const normalized='https://media.example.org/hls/main.m3u8?list%5B0%5D=a%7Cb&lang=en&lang=hi&v=%2F';
+  const page={sniffedMedia:[{url:raw,headers}],sniffedUrls:[normalized],
+    sniffedSubtitles:[{url:'https://cdn.example.org/sub/../en.vtt?label=a|b'}]};
+  const {result,requests}=await run('reels',movie,{page});
+  assert.deepEqual(requests.map(([url])=>url),[normalized]);
+  assert.deepEqual(result.map(s=>s.url),[normalized]);
+  assert.deepEqual(result[0].headers,{'User-Agent':'test',Referer:'https://player.example.org/'});
+  assert.equal(result[0].subtitles[0].url,'https://cdn.example.org/en.vtt?label=a%7Cb');
+});
+test('an inline header suffix and out-of-root paths never reach the player',async()=>{
+  const page={sniffedMedia:[],sniffedUrls:[master+'|Range=bytes=1-',
+    'https://media.example.org/../../film.mp4','https://media.example.org/movie.m3u8?a=1|X-Test=1']};
+  const {result,requests}=await run('reels',movie,{page});
+  assert.deepEqual(result,[]);
+  assert.deepEqual(requests,[]);
+});
+test('LatestMovies resolves relative playlists, initialization files and segments before checking response identity',async()=>{
+  const manifest='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720\n../vod/./720/video.m3u8?audio[0]=en';
+  const child='https://api.latestmovies.net/vod/720/video.m3u8?audio%5B0%5D=en';
+  const body=mediaPlaylist.replace('#EXTINF','#EXT-X-MAP:URI="../init.mp4"\n#EXTINF').replace('chunk.ts','./parts/../chunk.m4s');
+  const {result,requests}=await fluxPlayback((opts,url)=>{
+    const res=url===fluxUrl?hlsReply(manifest):url===child?hlsReply(body):segmentReply(206,'video/mp4');
+    return {...res,url:new URL(url).href};
+  });
+  assert.deepEqual(requests.map(r=>r[0]),[fluxUrl,child,'https://api.latestmovies.net/vod/init.mp4','https://api.latestmovies.net/vod/720/chunk.m4s']);
+  assert.equal(result[0].url,fluxUrl);
+});
+test('a query-only variant retains the path and does not inherit the master query',async()=>{
+  const {result,requests}=await fluxPlayback((opts,url)=>url===fluxUrl?
+    hlsReply('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n?quality=720'):
+    url===chunkUrl?segmentReply():hlsReply(mediaPlaylist));
+  assert.equal(requests[1][0],fluxUrl+'?quality=720');
+  assert.equal(result.length,1);
+});
+test('1Waves HEAD checks use the resolved media path',async()=>{
+  const {requests,result}=await run('waves',movie,{probe:(opts,url)=>opts.method==='HEAD'?
+    {ok:true,status:200,url:new URL(url).href}:hlsReply(mediaPlaylist.replace('chunk.ts','../video/./file.ts'))});
+  assert.equal(requests[1][0],'https://media.example.org/video/file.ts');
+  assert.equal(result.length,1);
+});
+
+test('relative HTML video links use the final page or its same-site base',async()=>{
+  const html='<video controls><source src="./files/main.m3u8?x=a&amp;y=b"></video>';
+  const resolve=prefix=>run('reels',movie,{page:{sniffedMedia:[],sniffedUrls:[],html:prefix+html}});
+  const normal=await resolve('');
+  assert.equal(normal.result[0].url,'https://7reels.cc/movie/42/files/main.m3u8?x=a&y=b');
+  const based=await resolve('<base href="/library/">');
+  assert.equal(based.result[0].url,'https://7reels.cc/library/files/main.m3u8?x=a&y=b');
+  assert.deepEqual((await resolve('<base href="https://other.example.org/">')).requests,[]);
+});
+test('1Waves accepts named extensionless playlist URLs from the visible player',async()=>{
+  const src='https://media.example.org/hls/master?list=1';
+  const page={html:'<video controls></video>',sniffedMedia:[],sniffedUrls:[]};
+  const videos=[{currentSrc:src,closest:()=>null,getAttribute:()=>null}];
+  const {result}=await run('waves',movie,{page,videos});
+  assert.equal(result[0].url,src);
+  assert.equal(result[0].streamType,'hls');
+});
+
+function bingePage(path='movie/42') {
+  return {sniffedMedia:[],sniffedUrls:[],html:'<button aria-label="Player server"></button>'+
+    '<iframe title="Video player" src="https://vidsrc.sh/embed/'+path+'?autoplay=0"></iframe>'};
+}
+const secondary = {sniffedMedia:[{url:master,headers:{...headers,Range:'bytes=0-'}}],sniffedUrls:[master]};
+function bingeSegment() {
+  const bytes = new Uint8Array(564);
+  for (const i of [0,188,376]) bytes.set([0x47,0x40,0x00,0x10],i);
+  const values = {'content-type':'application/octet-stream','content-length':'564','content-range':'bytes 0-563/869124'};
+  return {status:206,ok:true,headers:{get:k=>values[k]||null},arrayBuffer:async()=>bytes.buffer};
+}
+const bingeProbe = (init,url)=> url===master ? hlsReply(stream) : bingeSegment();
+
+for (const [args,path] of [[movie,'movie/42'],[show,'tv/42/2/9']]) {
+  test('BingeFlix checks the matching Server 7 playlist and segment for '+path,async()=>{
+    const {visits,result,requests} = await run('bingeflix',args,{page:bingePage(path),secondary,probe:bingeProbe});
+    assert.equal(visits.length,2);
+    assert.equal(visits[1],'https://vidlink.pro/'+path+'?autoplay=false');
+    assert.deepEqual(requests.map(([url,init])=>[url,init.method,init.redirect]),[
+      [master,'GET','manual'],['https://media.example.org/hls/clip.ts','GET','manual']]);
+    assert.equal(result.length,1);
+    assert.equal(result[0].subServer,'Server 7');
+    assert.equal(result[0].url,master);
+    assert.equal(result[0].streamType,'hls');
+    assert.deepEqual(result[0].headers,{'User-Agent':'test',Referer:'https://player.example.org/'});
+    assert.deepEqual({...requests[0][1].headers},result[0].headers);
+    assert.deepEqual({...requests[1][1].headers},{...result[0].headers,Range:'bytes=0-563'});
+  });
+}
+test('BingeFlix skips fallback when the first player already works',async()=>{
+  const page={...bingePage(),sniffedMedia:secondary.sniffedMedia};
+  const {result,visits}=await run('bingeflix',movie,{page,secondary,probe:bingeProbe});
+  assert.equal(visits.length,1);
+  assert.equal(result[0].url,master);
+});
+test('BingeFlix requires a matching, unrestricted player and server menu',async()=>{
+  const {html}=bingePage();
+  for (const markup of [html.replace('42','41'),html.replace('Player server','Info'),html+html,
+    html.replace('vidsrc.sh','unknown.example.org'),html.replace('<iframe','<iframe sandbox=""'),
+    html.replace('<iframe','<iframe hidden'),'<template>'+html+'</template>','<script>'+html+'</script>']) {
+    const {result,visits}=await run('bingeflix',movie,{page:{...bingePage(),html:markup},secondary,probe:bingeProbe});
+    assert.deepEqual(result,[]);
+    assert.equal(visits.length,1);
+  }
+});
+test('BingeFlix stops on player errors, redirects, ads and unavailable segments',async()=>{
+  for (const override of [{error:'timeout'},{finalUrl:'https://vidlink.pro/movie/43?autoplay=false'},
+    {html:'<title>Access denied</title>'},{sniffedMedia:[],sniffedUrls:['https://media.example.org/ads/s.m3u8']}]) {
+    const {result,requests}=await run('bingeflix',movie,{page:bingePage(),secondary:{...secondary,...override},probe:bingeProbe});
+    assert.deepEqual(result,[]);
+    assert.equal(requests.length,0);
+  }
+  for (const failure of [segmentReply(403),segmentReply(429),segmentReply(200,'text/html'),
+    {...bingeSegment(),arrayBuffer:async()=>new Uint8Array(564).buffer},segmentReply(206),
+    {...bingeSegment(),url:'https://media.example.org/login'}]) {
+    const probe=(_,url)=>url===master ? hlsReply(stream) : failure;
+    const {result,requests}=await run('bingeflix',movie,{page:bingePage(),secondary,probe});
+    assert.deepEqual(result,[]);
+    assert.equal(requests.length,2);
+  }
+});
+
+function reelsPage(path='movie/42') {
+  const html='<button><span aria-label="Server status: Online"></span><span>VidLink</span></button>'+
+    '<iframe src="https://vidy.st/'+path+'?autoplay=true" title="Red Kite"></iframe>';
+  return {html,sniffedMedia:[],sniffedUrls:[]};
+}
+for (const [args,path] of [[movie,'movie/42'],[show,'tv/42/2/9']]) {
+  test('7Reels follows the selected title to the listed VidLink server for '+path,async()=>{
+    const {visits,result}=await run('reels',args,{page:reelsPage(path),secondary,probe:bingeProbe});
+    assert.deepEqual(visits.slice(1),['https://vidlink.pro/'+path]);
+    assert.equal(result.length,1);
+    assert.equal(result[0].url,master);
+    assert.equal(result[0].server,'7Reels');
+    assert.equal(result[0].subServer,'VidLink');
+  });
+}
+test('7Reels does not offer an offline, sandboxed or unrelated player',async()=>{
+  const {html}=reelsPage();
+  for (const markup of [html.replace('Online','Offline'),html.replace('VidLink','Other'),
+    html.replace('42','43'),html.replace('<iframe','<iframe sandbox'),html.replace('<button','<button disabled')]) {
+    const {result,visits}=await run('reels',movie,{page:{...reelsPage(),html:markup},secondary,probe:bingeProbe});
+    assert.deepEqual(result,[]);
+    assert.equal(visits.length,1);
+  }
+});
+
+test('fallback accepts decodable HLS and keeps the segment range out of playback',async t=>{
+  if (spawnSync('ffmpeg',['-version']).error?.code==='ENOENT') return t.skip('ffmpeg unavailable');
+  const cwd=mkdtempSync(join(tmpdir(),'provider-hls-'));
+  t.after(()=>rmSync(cwd,{force:true,recursive:true}));
+  const ffmpeg=(...args)=>execFileSync('ffmpeg',['-v','error','-xerror',...args],{cwd,timeout:15000});
+  ffmpeg('-f','lavfi','-i','testsrc2=size=160x90:rate=12','-frames:v','24','-an',
+    '-c:v','mpeg2video','-g','12','-f','hls','-hls_time','1','-hls_list_size','0','movie.m3u8');
+  const url='https://media.example.org/fixture/movie.m3u8';
+  const playlist=readFileSync(join(cwd,'movie.m3u8'),'utf8');
+  const first=readFileSync(join(cwd,'movie0.ts'));
+  const probe=(_,request)=>{
+    if (request===url) return hlsReply(playlist);
+    if (request!==new URL('movie0.ts',url).href) throw Error('unexpected segment');
+    const values={'content-type':'application/octet-stream','content-range':'bytes 0-563/'+first.length};
+    return {ok:true,status:206,headers:{get:key=>values[key]||null},
+      arrayBuffer:async()=>Uint8Array.from(first.subarray(0,564)).buffer};
+  };
+  for (const [id,args,page] of [['reels',movie,reelsPage()],['bingeflix',show,bingePage('tv/42/2/9')]]) {
+    const {result,requests}=await run(id,args,{page,secondary:{sniffedUrls:[url]},probe});
+    assert.equal(result.length,1);
+    assert.equal(result[0].url,url);
+    assert.equal(requests[1][1].headers.Range,'bytes=0-563');
+    assert.equal(result[0].headers.Range,undefined);
+    const file=new URL(result[0].url).pathname.split('/').pop();
+    const frames=ffmpeg('-i',file,'-map','0:v:0','-an','-f','framemd5','-').toString().split('\n');
+    assert.equal(frames.filter(x=>x.startsWith('0,')).length,24);
+  }
+});
+
+test('dynamic pages avoid the installed Android resolver’s broken selector and text waits',()=>{
+  for (const {filename} of scrapers) {
+    const script=readFileSync(filename,'utf8');
+    assert.doesNotMatch(script,/\b(?:waitForSelector|waitSelector|waitForText|waitText)\s*:/);
+  }
+});
+
+test('a matching player request wakes the resolver without turning an iframe into a stream',async()=>{
+  const frame='https://vidy.st/tv/42/2/9?autoplay=true';
+  const page=reelsPage('tv/42/2/9');
+  page.html=page.html.replace(/</g,'\\u003C').replace(/>/g,'\\u003E');
+  page.sniffedMedia=[{url:frame}];
+  const options=[];
+  const {result,requests}=await run('reels',show,{page,secondary,probe:bingeProbe,onVisit:v=>options.push(v)});
+  assert.equal(options[0].stopOnFirstMediaMatch,true);
+  const matcher=new RegExp(options[0].urlSniffRegex);
+  assert.ok(matcher.test(frame));
+  assert.ok(!matcher.test(frame.replace('/9?', '/90?')));
+  assert.ok(!matcher.test(frame.replace('vidy.st','vidy-st')));
+  assert.equal(result[0].url,master);
+  assert.equal(requests[0][0],master);
+  assert.equal(requests.length,2);
 });

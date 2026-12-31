@@ -37,7 +37,7 @@ function readFluxDocument(page, url) {
     sniffedSubtitles:tracks.concat(page.sniffedSubtitles || [])};
 }
 
-async function loadFluxPage(path) {
+async function loadFluxPage(path,deadline) {
   if (!/^\/embed\/flux\?id=\d+&type=(?:movie|tv&s=\d+&e=\d+)$/.test(path)) return null;
   const url = site + path;
   const response = await fetch(url,{method:'GET',redirect:'manual'});
@@ -47,7 +47,9 @@ async function loadFluxPage(path) {
   const doc = readFluxDocument({html,finalUrl:url},url);
   if (!doc || doc.fluxRows) return doc;
   if (!/<(?:html|body)[\s>]/i.test(html) || typeof Browser === 'undefined') return null;
-  const page = await render(path,{timeoutMs:8500,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
+  const timeoutMs = Math.min(8500,deadline - Date.now() - 2500);
+  if (timeoutMs < 500) return null;
+  const page = await render(path,{timeoutMs,stopOnFirstMediaMatch:false,extraDelayAfterLoadMs:0});
   return readFluxDocument(page,url);
 }
 
@@ -75,14 +77,11 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
   if (!first) return 'bad';
   const map = /^#EXT-X-MAP:[^\r\n]*?\bURI="([^"]+)"/m.exec(text.slice(0,first.index));
   const files = map ? [map[1],first[1].trim()] : [first[1].trim()];
-  const base = playlist.split(/[?#]/)[0];
   let status = 'ready';
   for (const uri of new Set(files)) {
     if (denied.has(origin)) return 'bad';
-    if (!uri || /[\s\\#]/.test(uri) || uri.startsWith('//')) return 'bad';
-    const url = uri.startsWith('/') ? origin+uri : /^[a-z][a-z0-9+.-]*:/i.test(uri) ?
-      uri : base.slice(0,base.lastIndexOf('/')+1)+uri;
-    if (!isMediaLink(url) || url === playlist) return 'bad';
+    const url = resolveMediaReference(playlist,uri);
+    if (!url) return 'bad';
     if (!url.startsWith(origin+'/')) { status = 'unknown'; continue; }
     // BYTERANGE may start partway through a shared media file. Do not
     // request unrelated bytes or download the whole file in the JS engine.
@@ -90,17 +89,27 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
     const opts = {method:'GET',redirect:'manual',headers:Object.assign({},headers,{Range:'bytes=0-1023'})};
     const response = await fetchHlsPart(url,opts,denied,hasBackup);
     if (!response || denied.has(origin)) return 'bad';
+    if (response.headers.get('cf-mitigated')) {
+      denied.add(origin);
+      return 'bad';
+    }
     if (response.status === 416) { status = 'unknown'; continue; }
     if (!response.ok || ![200,206].includes(response.status) || (response.url && response.url !== url)) return 'bad';
     const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
     const size = response.headers.get('content-length');
     if (size === '0' || /^(?:text\/(?:html|xml)|application\/(?:json|xml|xhtml\+xml))/.test(mime)) return 'bad';
-    if (response.status === 206 && !/^bytes 0-\d+\/(?:\d+|\*)$/i.test(response.headers.get('content-range') || '')) return 'bad';
+    const isTs = mime === 'video/mp2t' || /\.ts(?:\?|$)/i.test(url);
+    const range = /^bytes 0-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('content-range') || '');
+    if (response.status === 206 && (!range || (range[2] !== '*' && Number(range[1]) >= Number(range[2])))) return 'bad';
+    // A transport stream has to contain at least one 188-byte packet.
+    // The reported total and the length of a partial response are different.
+    const total = response.status === 206 ? range[2] : size;
+    if (isTs && total != null && Number(total) < 188) return 'bad';
     // Yggdrasil keeps binary video bodies out of QuickJS. Other responses
     // are available as bytes, including error pages with an incorrect MIME.
     if (/^video\//.test(mime)) continue;
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!bytes.length) return 'bad';
+    if (!bytes.length || (isTs && bytes.length < 188)) return 'bad';
     const prefix = String.fromCharCode.apply(null,bytes.subarray(0,128)).trim();
     if (/^(?:<|[\[{]|#EXTM3U|access denied|forbidden|not found)/i.test(prefix)) return 'bad';
     if (bytes.length < 8) return 'bad';
@@ -108,7 +117,7 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
   return status;
 }
 
-// Keep the original adaptive stream. A separate fixed option should offer
+// Return null if the master points to an unusable alternative. Otherwise offer
 // a lower data rate, preferably AVC at up to 720p, if the host provides it.
 fluxStart.chooseFixed = async function(variants,headers,denied) {
   const first = variants[0];
@@ -124,10 +133,14 @@ fluxStart.chooseFixed = async function(variants,headers,denied) {
   if (!alt) return first;
   async function verify() {
     const res = await fetchHlsPart(alt.url,{method:'GET',redirect:'manual',headers},denied,true);
-    if (expired || !res || !res.ok || res.status !== 200 || (res.url && res.url !== alt.url)) return first;
+    if (expired) return first;
+    if (!res || !res.ok || res.status !== 200 || (res.url && res.url !== alt.url)) return null;
     const body = (await res.text()).trim();
-    if (expired || !fullMediaPlaylist(body)) return first;
-    return await fluxStart(alt.url,body,headers,denied,true) === 'ready' ? alt : first;
+    if (expired) return first;
+    if (!fullMediaPlaylist(body)) return null;
+    const status = await fluxStart(alt.url,body,headers,denied,true);
+    if (status === 'bad') return null;
+    return status === 'ready' ? alt : first;
   }
   // This lookup is optional. Do not let it consume the main discovery deadline.
   let timer, expired = false;
