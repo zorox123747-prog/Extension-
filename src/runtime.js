@@ -157,6 +157,27 @@ function validFile(res, partial) {
   return res.status === 200 && (!size || Number(size) >= 1048576);
 }
 
+// QuickJS has no DOMParser. Inspect the video declarations only and leave
+// representation selection, segment templates and audio to Android Media3.
+function dashVideo(text) {
+  if (text.length>1500000 || /<!DOCTYPE|<!ENTITY|<(?:[\w.-]+:)?(?:ContentProtection|pssh|html|script)\b/i.test(text)) return null;
+  const xml = text.replace(/<!--[\s\S]*?-->/g,'').replace(/<(\/?)[\w.-]+:/g,'<$1').trim();
+  if (!/^(?:<\?xml\b[^>]*>\s*)?<MPD\b/.test(xml) || !/<\/MPD\s*>$/.test(xml) ||
+      !/<Period\b/.test(xml) || !/<\/Period\s*>/.test(xml)) return null;
+  const groups = /<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet\s*>/g;
+  const video = /\b(?:contentType\s*=\s*["']video["']|mimeType\s*=\s*["']video\/|height\s*=\s*["'][1-9]|codecs\s*=\s*["'](?:avc[13]|hvc1|hev1|av01|vp0?9))/i;
+  let group, count=0;
+  while ((group=groups.exec(xml))) {
+    if (/\b(?:contentType|mimeType)\s*=\s*["'](?:audio|text)\b/i.test(group[1])) continue;
+    const reps = group[2].match(/<Representation\b[^>]*>/g) || [];
+    if (!reps.length) continue;
+    const tracks = video.test(group[1]) ? reps : reps.filter(tag=>video.test(tag));
+    count = Math.max(count,tracks.length);
+  }
+  if (!count || !/<(?:SegmentTemplate\b[^>]*\bmedia\s*=|SegmentURL\b|BaseURL\b[^>]*>\s*[^<\s])/.test(xml)) return null;
+  return {isAdaptive:count>1};
+}
+
 async function probe(item, ext, title, subtitles, denied) {
   try {
     let url = item.url, selectedQuality, fixed, isAdaptive;
@@ -199,8 +220,11 @@ async function probe(item, ext, title, subtitles, denied) {
         url = selection.url;
         selectedQuality = selection.quality;
         fixed = selection.fixed;
-      } else if (!/<MPD(?:\s|>)/i.test(text) || !/<(?:AdaptationSet|Representation)\b/i.test(text) ||
-                 /<ContentProtection\b/i.test(text)) return null;
+      } else {
+        const dash = dashVideo(text);
+        if (!dash) return null;
+        isAdaptive = dash.isAdaptive;
+      }
     } else if (res.status === 405 || res.status === 501) {
       // Some CDNs support GET only. Keep the range on the probe, never on the player.
       const partial = Object.assign({}, headers, {Range:'bytes=0-2047'});
@@ -211,6 +235,7 @@ async function probe(item, ext, title, subtitles, denied) {
     const stream = {url, fixed, format:ext, name:provider.name, server:provider.name, title:title || provider.name,
       quality:selectedQuality || (height ? height[1] + 'p' : 'Auto'), headers, subtitles};
     if (ext === 'm3u8') Object.assign(stream,{type:'hls',streamType:'hls',isAdaptive});
+    if (ext === 'mpd') Object.assign(stream,{type:'dash',streamType:'dash',isAdaptive});
     return stream;
   } catch (_) { return null; }
 }

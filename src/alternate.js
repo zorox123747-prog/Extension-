@@ -15,16 +15,30 @@ function alternatePlayer(page, id, tv, s, e) {
   const part = tv ? '/tv/'+id+'/'+s+'/'+e : '/movie/'+id;
   const target = 'https://vidlink.pro'+part;
   const primary = (reels ? 'https://vidy.st' : 'https://vidsrc.sh/embed')+part;
-  const restricted = /\s(?:sandbox|hidden|srcdoc|disabled)\b|aria-(?:hidden|disabled)=["']true/i;
+  // Check attributes on the control itself. Its decorative SVG may be
+  // aria-hidden, and "disabled:opacity-50" is a CSS rule on enabled buttons.
+  function restricted(tag) {
+    const opening = tag.slice(0,tag.indexOf('>'));
+    const attributes = /\s([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+    let attr;
+    while ((attr=attributes.exec(opening))) {
+      const key = attr[1].toLowerCase(), value = attr[2] || attr[3] || attr[4] || '';
+      if (/^(?:sandbox|hidden|srcdoc|disabled)$/.test(key)) return true;
+      if (/^aria-(?:hidden|disabled)$/.test(key) && /^true$/i.test(value)) return true;
+      if (key==='class' && /(?:^|\s)hidden(?:\s|$)/.test(value)) return true;
+      if (key==='style' && /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(value)) return true;
+    }
+    return false;
+  }
   const buttons = (html.match(/<button\b[^>]*>[^]*?<\/button>/gi)||[]).filter(tag=>
-    !restricted.test(tag) && (reels ?
+    !restricted(tag) && (reels ?
       tag.replace(/<[^>]*>/g,'').trim()==='VidLink' && !/Server status:\s*Offline/i.test(tag) :
       /\saria-label=["']Player server["']/i.test(tag)));
   if (buttons.length!==1) return null;
   const frames = (html.match(/<iframe\b[^>]*>/gi)||[]).filter(tag => reels ?
     /\ssrc=["']https:\/\/(?:vidy\.st|vidlink\.pro)\//i.test(tag) :
     /\stitle=["']Video player["']/i.test(tag));
-  if (frames.length!==1 || restricted.test(frames[0])) return null;
+  if (frames.length!==1 || restricted(frames[0])) return null;
   const src = /\ssrc=["']([^"']+)["']/i.exec(frames[0]);
   if (!src) return null;
   const current = src[1].split('?')[0];
@@ -39,7 +53,7 @@ async function alternateFallback(page,{id,tv,s,e,title,deadline}) {
   const player = await Browser.resolve({
     url, timeoutMs, extraDelayAfterLoadMs:Math.min(timeoutMs,8200),
     autoClickPlaySelectors:false, autoClickServers:false, stopOnFirstMediaMatch:true,
-    urlSniffRegex:'\\.m3u8(?:[?#]|$)'
+    urlSniffRegex:'\\.(?:m3u8|mpd)(?:[?#]|$)'
   });
   if (!player || player.error || player.finalUrl!==url ||
       /<title[^>]*>\s*(?:Just a moment|Access denied|Sign in|Not found|404\b)/i.test(player.html||'')) return [];
@@ -48,11 +62,13 @@ async function alternateFallback(page,{id,tv,s,e,title,deadline}) {
   const seen = new Set(), denied = new Set();
   for (const row of media) {
     const streamUrl = row && playbackUrl(row.url);
-    if (!streamUrl || !isMediaLink(streamUrl,/\.m3u8$/i) || seen.has(streamUrl) || row.isSubtitles) continue;
+    if (!streamUrl || row.isSubtitles || seen.has(streamUrl)) continue;
+    const ext = mediaFormat({url:streamUrl,mimeType:row.mimeType});
+    if (ext!=='m3u8' && ext!=='mpd') continue;
     if (seen.size>=2 || deadline-Date.now()<350 || denied.size) break;
     seen.add(streamUrl);
     const item = {url:streamUrl,headers:row.headers,subServer:site==='https://7reels.cc' ? 'VidLink' : 'Server 7',checkStart:alternateStart};
-    const [result] = await collectStreams([probe(item,'m3u8',title,subs,denied)],Math.min(3500,deadline-Date.now()));
+    const [result] = await collectStreams([probe(item,ext,title,subs,denied)],Math.min(3500,deadline-Date.now()));
     if (result) {
       delete result.fixed;
       result.subServer = item.subServer;

@@ -23,6 +23,9 @@ const movie = [42,'movie',null,null,{title:'Red Kite',year:2024}];
 const show = [42,'tv',2,9,movie[4]];
 const master = 'https://media.example.org/hls/master.m3u8?exp=123';
 const stream = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nclip.ts\n#EXT-X-ENDLIST';
+const dashMovie = '<MPD><Period><AdaptationSet contentType="video">'+
+  '<Representation id="hd" height="720"><BaseURL>film.mp4</BaseURL></Representation>'+
+  '</AdaptationSet></Period></MPD>';
 const caption = {url:'https://cdn.example.org/en.vtt',lang:'en'};
 const headers = {Cookie:'private', 'User-Agent':'test', Referer:'https://player.example.org/secret?id=4', Authorization:'private'};
 const cards = '<div class="poster"><a href="https://apexmovies.net/red-kite/"><span class="poster-title">Red Kite</span><span class="poster-year">2024</span></a></div>';
@@ -150,7 +153,7 @@ test('reject episode redirects, private hosts, unrelated traffic and protection 
 test('direct files use HEAD and playlists use GET',async()=>{
   for (const ext of ['mkv','webm','mp4','mpd']) {
     const page={sniffedMedia:[],sniffedUrls:['https://cdn.example.org/video-1080p.'+ext]};
-    const reply={headers:{get:k=>k==='content-type'?'video/mp4':'35000000'},text:async()=>'<MPD><AdaptationSet/></MPD>'};
+    const reply={headers:{get:k=>k==='content-type'?'video/mp4':'35000000'},text:async()=>dashMovie};
     const {requests,result}=await run('waves',movie,{page,reply});
     assert.equal(requests[0][1].method,ext==='mpd'?'GET':'HEAD');
     assert.equal(result[0].quality,'1080p');
@@ -1037,4 +1040,70 @@ test('a matching player request wakes the resolver without turning an iframe int
   assert.equal(result[0].url,master);
   assert.equal(requests[0][0],master);
   assert.equal(requests.length,2);
+});
+
+const episodeMpd='https://media.example.org/episodes/manifest.mpd?episode=9';
+const dashServer={sniffedMedia:[{url:episodeMpd,headers}],sniffedUrls:[episodeMpd]};
+for (const [id,page] of [['reels',reelsPage('tv/42/2/9')],['bingeflix',bingePage('tv/42/2/9')]]) {
+  test(id+' detects DASH episode playlists and preserves their quality choices',async()=>{
+    const calls=[];
+    const hd=dashMovie.replace('</AdaptationSet>','<Representation id="sd" height="480">'+
+      '<BaseURL>low.mp4</BaseURL></Representation></AdaptationSet>');
+    const {requests,result}=await run(id,show,{page,secondary:dashServer,
+      onVisit:opts=>calls.push(opts),probe:()=>hlsReply(hd)});
+    assert.ok(new RegExp(calls.at(-1).urlSniffRegex).test(episodeMpd));
+    assert.deepEqual(requests.map(([url,o])=>[url,o.method]),[[episodeMpd,'GET']]);
+    assert.equal(result.length,1);
+    assert.equal(result[0].url,episodeMpd);
+    assert.equal(result[0].streamType,'dash');
+    assert.equal(result[0].format,'mpd');
+    assert.equal(result[0].isAdaptive,true);
+    assert.deepEqual(result[0].headers,{'User-Agent':'test',Referer:'https://player.example.org/'});
+  });
+}
+test('DASH validation rejects error pages, empty, protected and audio-only manifests',async()=>{
+  for (const xml of ['<html>'+dashMovie+'</html>','<MPD><Period><AdaptationSet/></Period></MPD>',
+    dashMovie.replace('video','audio'),dashMovie.replace('<Period>','<Period><dash:ContentProtection/>'),
+    dashMovie.replace('<Period>','<Period><ContentProtection/>'),dashMovie.replace('</MPD>',''),
+    dashMovie.replace('<BaseURL>film.mp4</BaseURL>','')]) {
+    const {result}=await run('reels',show,{page:reelsPage('tv/42/2/9'),secondary:dashServer,probe:()=>hlsReply(xml)});
+    assert.deepEqual(result,[]);
+  }
+});
+test('denied DASH manifests do not start extra requests to the same media host',async()=>{
+  const {requests,result}=await run('reels',show,{page:reelsPage('tv/42/2/9'),
+    secondary:{sniffedUrls:[episodeMpd,master]},probe:()=>({ok:false,status:403})});
+  assert.equal(requests.length,1);
+  assert.deepEqual(result,[]);
+});
+test('DASH fallback returns a decodable episode with separate video fragments',async t=>{
+  if (spawnSync('ffmpeg',['-version']).error?.code==='ENOENT') return t.skip('ffmpeg unavailable');
+  const cwd=mkdtempSync(join(tmpdir(),'provider-dash-'));
+  t.after(()=>rmSync(cwd,{force:true,recursive:true}));
+  const ffmpeg=(...args)=>execFileSync('ffmpeg',['-v','error','-xerror',...args],{cwd,timeout:15000});
+  if (!ffmpeg('-encoders').toString().includes('libx264 ')) return t.skip('libx264 unavailable');
+  ffmpeg('-f','lavfi','-i','testsrc2=size=160x90:rate=12','-frames:v','24','-an',
+    '-c:v','libx264','-threads','1','-g','12','-f','dash','-seg_duration','1','manifest.mpd');
+  const xml=readFileSync(join(cwd,'manifest.mpd'),'utf8');
+  const {result}=await run('reels',show,{page:reelsPage('tv/42/2/9'),secondary:dashServer,
+    probe:()=>hlsReply(xml)});
+  assert.equal(result[0].url,episodeMpd);
+  assert.equal(result[0].isAdaptive,false);
+  const file=new URL(result[0].url).pathname.split('/').pop();
+  const frames=ffmpeg('-i',file,'-map','0:v:0','-an','-f','framemd5','-').toString().split('\n');
+  assert.equal(frames.filter(x=>x.startsWith('0,')).length,24);
+});
+
+test('BingeFlix checks the control, ignoring disabled-state CSS and decorative icons',async()=>{
+  const page=bingePage();
+  page.html=page.html.replace('<button','<button class="flex disabled:cursor-not-allowed disabled:opacity-50"')
+    .replace('</button>','<span>Server 3</span><svg aria-hidden="true"></svg></button>');
+  const {result}=await run('bingeflix',movie,{page,secondary,probe:bingeProbe});
+  assert.equal(result[0].subServer,'Server 7');
+  for (const attr of ['disabled','aria-disabled="true"','aria-hidden="true"','style="display: none"']) {
+    const html=page.html.replace('<button','<button '+attr);
+    const blocked=await run('bingeflix',movie,{page:{...page,html},secondary,probe:bingeProbe});
+    assert.equal(blocked.visits.length,1);
+    assert.deepEqual(blocked.result,[]);
+  }
 });

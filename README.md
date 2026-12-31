@@ -25,6 +25,12 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.3.1
+
+7Reels and BingeFlix now recognize MPEG-DASH episode manifests alongside HLS. The plugins check for video tracks, reject protected and empty manifests, and tell Android which player format to use. BingeFlix also recognizes the server menu when an enabled button contains a hidden decorative icon.
+
+Both providers passed local movie and episode tests with a generated DASH clip and Yggdrasil’s Kotlin stream parser. The live episode server returned HTTP 403 during a header check. Live episode playback remains unverified.
+
 ### Version 0.3.0
 
 7Reels and BingeFlix can use the VidLink player offered on the matching title page. The plugin checks the movie or episode ID, the playlist and the first three transport packets before returning an eligible stream. Probe ranges stay out of playback requests. 1Waves checks its visible Direct list for a matching film. LatestMovies can keep a verified quality when another rendition fails.
