@@ -25,6 +25,12 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.3.3
+
+LatestMovies keeps checking its listed servers after the first one succeeds. Juniper, Blend 1 and Oregano appear together when they pass validation. Checks run within a shared time limit and keep the choices already found if another server stalls or refuses access.
+
+Movie and episode tests confirmed that Yggdrasil recognizes all three options as separate HLS sources. The live provider returned HTTP 403 from the test environment, so live availability of Blend 1 and Oregano remains unverified.
+
 ### Version 0.3.2
 
 LatestMovies recognizes the Blend 1 and Oregano playlists listed by the title page, including links without a file extension. It checks the listed choices in order and stops on a successful result or an access restriction. Both new options require a readable startup segment.

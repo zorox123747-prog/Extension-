@@ -677,13 +677,14 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const denied = new Set();
     const queue = Array.from(candidates.values()).slice(0,6);
     const labels = new Map(extra.map(row=>[playbackUrl(row.url),row]));
-    // If all three early requests fail, do not discard the next playable
-    // candidate. Stop on the first successful batch.
+    const verified = [];
+    let lookupEnd = deadline;
+    // Ordinary discovery returns the first successful batch. LatestMovies
+    // lists named choices on one host, so retain each result as checks finish.
     while (queue.length) {
-      const budget = deadline - Date.now();
+      const budget = lookupEnd - Date.now();
       if (budget < 200) break;
-      // Flux mirrors share one host. Check in order and stop after success
-      // or an access error, instead of starting every request together.
+      // Check listed mirrors in order and stop on an access error.
       if (declared && denied.size) break;
       const batch = queue.splice(0,declared ? 1 : 3);
       const timeout = queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget);
@@ -697,8 +698,12 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
         }
         return stream;
       }),timeout);
-      if (streams.length) return streamChoices(streams);
+      if (!streams.length) continue;
+      if (!declared) return streamChoices(streams);
+      if (!verified.length) lookupEnd = Math.min(lookupEnd,Date.now()+4000);
+      verified.push(...streams);
     }
+    if (verified.length) return streamChoices(verified);
     if (alternate && !denied.size && page.finalUrl === site+path) {
       return await alternateFallback(page,{id,tv,s,e,title,deadline});
     }

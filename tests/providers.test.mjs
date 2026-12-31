@@ -1128,7 +1128,7 @@ test('LatestMovies checks extensionless HLS entries in order for films and episo
       'https://api.latestmovies.net/v1/play/chunk.ts']);
   }
 });
-test('LatestMovies stops on the first usable result or access restriction',async()=>{
+test('LatestMovies keeps all verified options and stops on access restrictions',async()=>{
   const document=currentFlux({streams:[juniper,blend,oregano],isTv:false});
   for (const status of [401,403,429,200]) {
     const probe=()=>({status,ok:status===200,headers:{get:k=>k==='cf-mitigated'?'challenge':null},text:async()=>mediaPlaylist});
@@ -1136,9 +1136,16 @@ test('LatestMovies stops on the first usable result or access restriction',async
     assert.deepEqual(requests.map(([url])=>url),[fluxUrl]);
     assert.deepEqual(result,[]);
   }
-  const good=await run('latestmovies',movie,{document,probe:()=>hlsReply(mediaPlaylist)});
-  assert.deepEqual(good.requests.map(([url])=>url),[fluxUrl,chunkUrl]);
-  assert.equal(good.result[0].subServer,'Juniper');
+  const probe = (_,url)=>url.endsWith('/chunk.ts') ? segmentReply() : hlsReply(mediaPlaylist);
+  const good=await run('latestmovies',movie,{document,probe});
+  const segment='https://api.latestmovies.net/v1/play/chunk.ts';
+  assert.deepEqual(good.requests.map(([url])=>url),[fluxUrl,chunkUrl,blend.url,segment,oregano.url,segment]);
+  assert.deepEqual(good.result.map(s=>[s.subServer,s.url]),[
+    ['Juniper',fluxUrl],['Blend 1',blend.url],['Oregano',oregano.url]]);
+  const restricted=await run('latestmovies',movie,{document,
+    probe:(opts,url)=>url===blend.url ? {status:403,ok:false} : probe(opts,url)});
+  assert.deepEqual(restricted.requests.map(([url])=>url),[fluxUrl,chunkUrl,blend.url]);
+  assert.deepEqual(restricted.result.map(s=>s.subServer),['Juniper']);
 });
 test('LatestMovies rejects unexpected hosts, arbitrary players and unverified startup files',async()=>{
   const untrusted=[{...blend,label:'Other'},{...blend,type:'embed'},
@@ -1207,4 +1214,15 @@ test('a late episode menu still has time to resolve and check its playlist',asyn
   assert.ok(calls[1].timeoutMs>=7600 && calls[1].timeoutMs<=8200);
   assert.ok(calls[1].extraDelayAfterLoadMs<=calls[1].timeoutMs);
   assert.equal(result[0].url,episodeMpd);
+});
+
+test('LatestMovies keeps working movie and episode choices when a later mirror stalls', {timeout:5000},async()=>{
+  const document = currentFlux({streams:[juniper,blend,oregano],isTv:true});
+  const probe = (_,url)=>{
+    if (url===blend.url) return new Promise(()=>{});
+    if (url.endsWith('/chunk.ts')) return segmentReply();
+    return hlsReply(mediaPlaylist);
+  };
+  const {result}=await run('latestmovies',show,{document,probe});
+  assert.deepEqual(result.map(s=>s.subServer),['Juniper','Oregano']);
 });
