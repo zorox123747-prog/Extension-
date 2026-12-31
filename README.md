@@ -25,7 +25,7 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
-### Local changes under test
+### Version 0.3.0
 
 7Reels and BingeFlix can use the VidLink player offered on the matching title page. The plugin checks the movie or episode ID, the playlist and the first three transport packets before returning an eligible stream. Probe ranges stay out of playback requests. 1Waves checks its visible Direct list for a matching film. LatestMovies can keep a verified quality when another rendition fails.
 
