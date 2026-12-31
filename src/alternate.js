@@ -48,10 +48,12 @@ function alternatePlayer(page, id, tv, s, e) {
 
 async function alternateFallback(page,{id,tv,s,e,title,deadline}) {
   const url = alternatePlayer(page,id,tv,s,e);
-  const timeoutMs = Math.min(11500,deadline-Date.now()-3500);
+  // The second player can take longer to publish an episode manifest.
+  // End the wait on the first match and leave time for the media probe.
+  const timeoutMs = Math.min(13200,deadline-Date.now()-2300);
   if (!url || timeoutMs<1100) return [];
   const player = await Browser.resolve({
-    url, timeoutMs, extraDelayAfterLoadMs:Math.min(timeoutMs,8200),
+    url, timeoutMs, extraDelayAfterLoadMs:Math.min(timeoutMs,10500),
     autoClickPlaySelectors:false, autoClickServers:false, stopOnFirstMediaMatch:true,
     urlSniffRegex:'\\.(?:m3u8|mpd)(?:[?#]|$)'
   });
@@ -68,11 +70,11 @@ async function alternateFallback(page,{id,tv,s,e,title,deadline}) {
     if (seen.size>=2 || deadline-Date.now()<350 || denied.size) break;
     seen.add(streamUrl);
     const item = {url:streamUrl,headers:row.headers,subServer:site==='https://7reels.cc' ? 'VidLink' : 'Server 7',checkStart:alternateStart};
-    const [result] = await collectStreams([probe(item,ext,title,subs,denied)],Math.min(3500,deadline-Date.now()));
+    const timeout = Math.min(5000,deadline-Date.now());
+    const [result] = await collectStreams([probe(item,ext,title,subs,denied,Date.now()+timeout)],timeout);
     if (result) {
-      delete result.fixed;
       result.subServer = item.subServer;
-      return [result];
+      return streamChoices([result]);
     }
   }
   return [];
@@ -110,5 +112,5 @@ async function alternateStart(playlist,text,headers,denied,hasBackup) {
   for (let i=0;i<564;i+=188) {
     if (bytes[i]!==0x47 || (bytes[i+1]&0x80) || !(bytes[i+3]&0x30)) return 'bad';
   }
-  return 'available';
+  return 'ready';
 }

@@ -25,7 +25,7 @@ async function fetchHlsPart(url,options,denied,hasBackup) {
   let timer;
   try {
     const request = fetch(url,options).then(response => {
-      if ([401,403,429].includes(response.status)) denied.add(origin);
+      if ([401,403,429].includes(response.status) || response.headers?.get('cf-mitigated')==='challenge') denied.add(origin);
       return response;
     });
     if (!hasBackup || typeof setTimeout !== 'function') return await request;
@@ -35,7 +35,7 @@ async function fetchHlsPart(url,options,denied,hasBackup) {
   finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
-async function checkHls(url,text,headers,denied,checkStart) {
+async function checkHls(url,text,headers,denied,checkStart,until) {
   if (!/^#EXT-X-STREAM-INF:/m.test(text)) {
     if (!fullMediaPlaylist(text)) return null;
     if (checkStart && await checkStart(url,text,headers,denied) === 'bad') return null;
@@ -81,8 +81,8 @@ async function checkHls(url,text,headers,denied,checkStart) {
     if (!index) {
       // Offer a fixed rendition only after a successful segment request.
       // This lets the native player avoid a broken automatic quality switch.
-      if (startup === 'ready' && variant.height && variants.length > 1) {
-        const fixed = await checkStart.chooseFixed(variants,headers,denied);
+      if (startup === 'ready' && typeof chooseFixed === 'function' && variant.height && variants.length > 1) {
+        const fixed = await chooseFixed(variants,headers,denied,checkStart,until);
         // An adaptive player could start on the failed alternative. For a
         // muxed stream, pin the verified rendition instead of handing it the master.
         if (fixed === null) return {url:variant.url,quality:variant.height+'p'};

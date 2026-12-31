@@ -25,6 +25,14 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.3.2
+
+LatestMovies recognizes the Blend 1 and Oregano playlists listed by the title page, including links without a file extension. It checks the listed choices in order and stops on a successful result or an access restriction. Both new options require a readable startup segment.
+
+7Reels and BingeFlix can offer a **Fixed** quality for HLS streams that contain the video and audio together. If the lower quality fails or there is too little time to check it, the plugin keeps the verified rendition. Streams with separate audio or subtitle tracks keep their master playlist.
+
+The new LatestMovies entries were matched against live page metadata and tested with local video. The live 7Reels episode check returned no playlist. Availability depends on the title and provider.
+
 ### Version 0.3.1
 
 7Reels and BingeFlix now recognize MPEG-DASH episode manifests alongside HLS. The plugins check for video tracks, reject protected and empty manifests, and tell Android which player format to use. BingeFlix also recognizes the server menu when an enabled button contains a hidden decorative icon.

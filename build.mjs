@@ -63,7 +63,7 @@ const routes = [
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
   }]
 ];
-const version = '0.3.1';
+const version = '0.3.2';
 const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
   const filename = 'providers/' + id + '.js';
   const code = [
@@ -75,6 +75,7 @@ const scrapers = routes.map(([id,name,host,tv,locate,helper]) => {
     helper ? readFileSync('src/' + helper + '.js','utf8') : '',
     id === 'latestmovies' ? readFileSync('src/flux.js','utf8') :
       ['bingeflix','reels'].includes(id) ? readFileSync('src/alternate.js','utf8') : '',
+    ['latestmovies','bingeflix','reels'].includes(id) ? readFileSync('src/rendition.js','utf8') : '',
     locate.toString(),
     readFileSync('src/hls.js','utf8'),
     readFileSync('src/runtime.js','utf8')

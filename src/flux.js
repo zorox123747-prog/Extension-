@@ -56,12 +56,19 @@ async function loadFluxPage(path,deadline) {
 function fluxSources(page) {
   const rows = [];
   for (const row of page.fluxRows || []) {
-    if (!row || row.type !== 'hls' || row.label !== 'Juniper' || typeof row.url !== 'string') continue;
-    if (!/^https:\/\/api\.latestmovies\.net\/stream\/[A-Za-z0-9_-]{16,}\.m3u8(?:\?[^#"'<>\s]*)?$/.test(row.url)) continue;
+    if (!row || row.type !== 'hls' || typeof row.url !== 'string') continue;
+    const juniper = row.label==='Juniper' &&
+      /^https:\/\/api\.latestmovies\.net\/stream\/[A-Za-z0-9_-]{16,}\.m3u8(?:\?[^#"'<>\s]*)?$/.test(row.url);
+    // These player entries have no file extension. Keep the exact published
+    // address and use the provider's format hint only to start validation.
+    const play = (row.label==='Blend 1' || row.label==='Oregano') &&
+      /^https:\/\/api\.latestmovies\.net\/v1\/play\/[A-Za-z0-9_-]{32,2048}$/.test(row.url);
+    if (!juniper && !play) continue;
     const q = /\b(240|360|480|540|720|1080|1440|2160)p\b/i.exec(String(row.quality || ''));
     const headers = {Referer:site+'/'};
     if (page.userAgent) headers['User-Agent'] = page.userAgent;
-    rows.push({url:row.url,quality:q ? q[1]+'p' : 'Auto',headers,subServer:'Juniper'});
+    rows.push({url:row.url,quality:q ? q[1]+'p' : 'Auto',headers,subServer:row.label,
+      mimeType:'application/vnd.apple.mpegurl',checkStart:play ? checkedFluxStart : fluxStart});
     if (rows.length === 6) break;
   }
   return rows;
@@ -117,39 +124,9 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
   return status;
 }
 
-// Return null if the master points to an unusable alternative. Otherwise offer
-// a lower data rate, preferably AVC at up to 720p, if the host provides it.
-fluxStart.chooseFixed = async function(variants,headers,denied) {
-  const first = variants[0];
-  const choices = variants.slice(1).filter(v => {
-    if (!v.height || v.height > first.height) return false;
-    if (first.bitrate && v.bitrate) return v.bitrate < first.bitrate;
-    return v.height < first.height;
-  });
-  const priority = v => (v.avc ? 2 : 0) + (v.height <= 720 ? 1 : 0);
-  choices.sort((a,b)=> priority(b)-priority(a) ||
-    (a.height<=720 ? b.height-a.height : a.height-b.height) || a.bitrate-b.bitrate);
-  const alt = choices[0];
-  if (!alt) return first;
-  async function verify() {
-    const res = await fetchHlsPart(alt.url,{method:'GET',redirect:'manual',headers},denied,true);
-    if (expired) return first;
-    if (!res || !res.ok || res.status !== 200 || (res.url && res.url !== alt.url)) return null;
-    const body = (await res.text()).trim();
-    if (expired) return first;
-    if (!fullMediaPlaylist(body)) return null;
-    const status = await fluxStart(alt.url,body,headers,denied,true);
-    if (status === 'bad') return null;
-    return status === 'ready' ? alt : first;
-  }
-  // This lookup is optional. Do not let it consume the main discovery deadline.
-  let timer, expired = false;
-  try {
-    const ready = verify();
-    if (typeof setTimeout !== 'function') return await ready;
-    return await Promise.race([ready,new Promise(resolve=>{
-      timer = setTimeout(()=>{ expired=true; resolve(first); },1100);
-    })]);
-  } catch (_) { return first; }
-  finally { if (timer !== undefined) clearTimeout(timer); }
-};
+// Do not offer the extensionless entries unless the media itself is
+// verifiable. An untested segment or a returned landing page isn't enough.
+async function checkedFluxStart(playlist,text,headers,denied,hasBackup) {
+  const status = await fluxStart(playlist,text,headers,denied,hasBackup);
+  return status==='ready' ? status : 'bad';
+}

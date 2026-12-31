@@ -62,12 +62,19 @@ async function loadFluxPage(path,deadline) {
 function fluxSources(page) {
   const rows = [];
   for (const row of page.fluxRows || []) {
-    if (!row || row.type !== 'hls' || row.label !== 'Juniper' || typeof row.url !== 'string') continue;
-    if (!/^https:\/\/api\.latestmovies\.net\/stream\/[A-Za-z0-9_-]{16,}\.m3u8(?:\?[^#"'<>\s]*)?$/.test(row.url)) continue;
+    if (!row || row.type !== 'hls' || typeof row.url !== 'string') continue;
+    const juniper = row.label==='Juniper' &&
+      /^https:\/\/api\.latestmovies\.net\/stream\/[A-Za-z0-9_-]{16,}\.m3u8(?:\?[^#"'<>\s]*)?$/.test(row.url);
+    // These player entries have no file extension. Keep the exact published
+    // address and use the provider's format hint only to start validation.
+    const play = (row.label==='Blend 1' || row.label==='Oregano') &&
+      /^https:\/\/api\.latestmovies\.net\/v1\/play\/[A-Za-z0-9_-]{32,2048}$/.test(row.url);
+    if (!juniper && !play) continue;
     const q = /\b(240|360|480|540|720|1080|1440|2160)p\b/i.exec(String(row.quality || ''));
     const headers = {Referer:site+'/'};
     if (page.userAgent) headers['User-Agent'] = page.userAgent;
-    rows.push({url:row.url,quality:q ? q[1]+'p' : 'Auto',headers,subServer:'Juniper'});
+    rows.push({url:row.url,quality:q ? q[1]+'p' : 'Auto',headers,subServer:row.label,
+      mimeType:'application/vnd.apple.mpegurl',checkStart:play ? checkedFluxStart : fluxStart});
     if (rows.length === 6) break;
   }
   return rows;
@@ -123,9 +130,16 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
   return status;
 }
 
-// Return null if the master points to an unusable alternative. Otherwise offer
+// Do not offer the extensionless entries unless the media itself is
+// verifiable. An untested segment or a returned landing page isn't enough.
+async function checkedFluxStart(playlist,text,headers,denied,hasBackup) {
+  const status = await fluxStart(playlist,text,headers,denied,hasBackup);
+  return status==='ready' ? status : 'bad';
+}
+
+// Pin the verified rendition when an alternative fails or time is short. Offer
 // a lower data rate, preferably AVC at up to 720p, if the host provides it.
-fluxStart.chooseFixed = async function(variants,headers,denied) {
+async function chooseFixed(variants,headers,denied,checkStart,until) {
   const first = variants[0];
   const choices = variants.slice(1).filter(v => {
     if (!v.height || v.height > first.height) return false;
@@ -137,14 +151,18 @@ fluxStart.chooseFixed = async function(variants,headers,denied) {
     (a.height<=720 ? b.height-a.height : a.height-b.height) || a.bitrate-b.bitrate);
   const alt = choices[0];
   if (!alt) return first;
+  // Leave enough time to publish the already verified result. The outer
+  // discovery timer includes the master, child playlist and segment probe.
+  const timeout = Math.min(1100,until-Date.now()-180);
+  if (timeout<250) return null;
   async function verify() {
     const res = await fetchHlsPart(alt.url,{method:'GET',redirect:'manual',headers},denied,true);
-    if (expired) return first;
+    if (expired) return null;
     if (!res || !res.ok || res.status !== 200 || (res.url && res.url !== alt.url)) return null;
     const body = (await res.text()).trim();
-    if (expired) return first;
+    if (expired) return null;
     if (!fullMediaPlaylist(body)) return null;
-    const status = await fluxStart(alt.url,body,headers,denied,true);
+    const status = await checkStart(alt.url,body,headers,denied,true);
     if (status === 'bad') return null;
     return status === 'ready' ? alt : first;
   }
@@ -154,11 +172,11 @@ fluxStart.chooseFixed = async function(variants,headers,denied) {
     const ready = verify();
     if (typeof setTimeout !== 'function') return await ready;
     return await Promise.race([ready,new Promise(resolve=>{
-      timer = setTimeout(()=>{ expired=true; resolve(first); },1100);
+      timer = setTimeout(()=>{ expired=true; resolve(null); },timeout);
     })]);
-  } catch (_) { return first; }
+  } catch (_) { return null; }
   finally { if (timer !== undefined) clearTimeout(timer); }
-};
+}
 
 function locate({id,tv,s,e}) {
     return '/embed/flux?id=' + id + (tv ? '&type=tv&s=' + s + '&e=' + e : '&type=movie');
@@ -190,7 +208,7 @@ async function fetchHlsPart(url,options,denied,hasBackup) {
   let timer;
   try {
     const request = fetch(url,options).then(response => {
-      if ([401,403,429].includes(response.status)) denied.add(origin);
+      if ([401,403,429].includes(response.status) || response.headers?.get('cf-mitigated')==='challenge') denied.add(origin);
       return response;
     });
     if (!hasBackup || typeof setTimeout !== 'function') return await request;
@@ -200,7 +218,7 @@ async function fetchHlsPart(url,options,denied,hasBackup) {
   finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
-async function checkHls(url,text,headers,denied,checkStart) {
+async function checkHls(url,text,headers,denied,checkStart,until) {
   if (!/^#EXT-X-STREAM-INF:/m.test(text)) {
     if (!fullMediaPlaylist(text)) return null;
     if (checkStart && await checkStart(url,text,headers,denied) === 'bad') return null;
@@ -246,8 +264,8 @@ async function checkHls(url,text,headers,denied,checkStart) {
     if (!index) {
       // Offer a fixed rendition only after a successful segment request.
       // This lets the native player avoid a broken automatic quality switch.
-      if (startup === 'ready' && variant.height && variants.length > 1) {
-        const fixed = await checkStart.chooseFixed(variants,headers,denied);
+      if (startup === 'ready' && typeof chooseFixed === 'function' && variant.height && variants.length > 1) {
+        const fixed = await chooseFixed(variants,headers,denied,checkStart,until);
         // An adaptive player could start on the failed alternative. For a
         // muxed stream, pin the verified rendition instead of handing it the master.
         if (fixed === null) return {url:variant.url,quality:variant.height+'p'};
@@ -440,7 +458,7 @@ function dashVideo(text) {
   return {isAdaptive:count>1};
 }
 
-async function probe(item, ext, title, subtitles, denied) {
+async function probe(item, ext, title, subtitles, denied, until) {
   try {
     let url = item.url, selectedQuality, fixed, isAdaptive;
     const headers = safeHeaders(item.headers);
@@ -451,7 +469,10 @@ async function probe(item, ext, title, subtitles, denied) {
     const request = async opts => {
       if (denied.has(origin)) throw new Error('Origin unavailable');
       const response = await fetch(url,opts);
-      if ([401,403,429].includes(response.status)) denied.add(origin);
+      if ([401,403,429].includes(response.status) || response.headers?.get('cf-mitigated')==='challenge') {
+        denied.add(origin);
+        throw new Error('Origin unavailable');
+      }
       return response;
     };
     let res = await request(options);
@@ -473,10 +494,9 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
-        const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart :
-          typeof item.checkStart === 'function' ? item.checkStart :
+        const checkStart = typeof item.checkStart === 'function' ? item.checkStart :
           typeof wavesStart === 'function' ? wavesStart : null;
-        const selection = await checkHls(url,text,headers,denied,checkStart);
+        const selection = await checkHls(url,text,headers,denied,checkStart,until);
         if (!selection) return null;
         isAdaptive = selection.url === url && /^#EXT-X-STREAM-INF:/m.test(text);
         url = selection.url;
@@ -554,6 +574,20 @@ function playerSources(page) {
     if (isMediaLink(url)) list.push({url,mimeType:type && type[1],headers:{Referer:site+'/'}});
   }
   return list;
+}
+
+function streamChoices(streams) {
+  const out = new Map();
+  for (const stream of streams) {
+    const fixed = stream.fixed;
+    delete stream.fixed;
+    out.set(stream.url,stream);
+    if (fixed && !out.has(fixed.url)) {
+      out.set(fixed.url,Object.assign({},stream,{url:fixed.url,quality:fixed.height+'p',
+        subServer:stream.subServer+' Fixed',streamType:'hls',isAdaptive:false}));
+    }
+  }
+  return Array.from(out.values());
 }
 
 // Preserve fast alternate qualities, but never let a stalled mirror consume
@@ -691,34 +725,26 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const queue = Array.from(candidates.values()).slice(0,6);
     const labels = new Map(extra.map(row=>[playbackUrl(row.url),row]));
     // If all three early requests fail, do not discard the next playable
-    // candidate. Try at most two batches and never wait for the second
-    // when the first has already produced a usable result.
+    // candidate. Stop on the first successful batch.
     while (queue.length) {
       const budget = deadline - Date.now();
       if (budget < 200) break;
-      const batch = queue.splice(0,3);
+      // Flux mirrors share one host. Check in order and stop after success
+      // or an access error, instead of starting every request together.
+      if (declared && denied.size) break;
+      const batch = queue.splice(0,declared ? 1 : 3);
+      const timeout = queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget);
+      const until = Date.now()+timeout;
       const streams = await collectStreams(batch.map(async ({item,ext}) => {
-        const stream = await probe(item,ext,title,subtitles,denied);
+        const stream = await probe(item,ext,title,subtitles,denied,until);
         const label = labels.get(item.url);
         if (stream && label) {
           stream.subServer = label.subServer;
           if (stream.url === item.url && label.quality !== 'Auto') stream.quality = label.quality;
         }
         return stream;
-      }),queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget));
-      if (streams.length) {
-        const out = new Map();
-        for (const stream of streams) {
-          const fixed = stream.fixed;
-          delete stream.fixed;
-          out.set(stream.url,stream);
-          if (fixed && !out.has(fixed.url)) {
-            out.set(fixed.url,Object.assign({},stream,{url:fixed.url,quality:fixed.height+'p',
-              subServer:stream.subServer+' Fixed',streamType:'hls',isAdaptive:false}));
-          }
-        }
-        return Array.from(out.values());
-      }
+      }),timeout);
+      if (streams.length) return streamChoices(streams);
     }
     if (alternate && !denied.size && page.finalUrl === site+path) {
       return await alternateFallback(page,{id,tv,s,e,title,deadline});

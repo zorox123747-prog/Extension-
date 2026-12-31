@@ -1107,3 +1107,104 @@ test('BingeFlix checks the control, ignoring disabled-state CSS and decorative i
     assert.deepEqual(blocked.result,[]);
   }
 });
+
+const blend={label:'Blend 1',type:'hls',quality:'Auto',url:'https://api.latestmovies.net/v1/play/'+'B'.repeat(314)};
+const oregano={...blend,label:'Oregano',url:blend.url.replace(/B+$/,'C'.repeat(374)),quality:'1080p'};
+test('LatestMovies checks extensionless HLS entries in order for films and episodes',async()=>{
+  for (const args of [movie,show]) {
+    const selected=args===movie ? oregano : blend;
+    const document=currentFlux({streams:[juniper,blend,...(args===movie?[oregano]:[])],isTv:args===show});
+    const probe=(_,url)=>url===selected.url ? hlsReply(mediaPlaylist) :
+      url.endsWith('/chunk.ts') ? segmentReply() : {ok:false,status:410};
+    const {requests,result}=await run('latestmovies',args,{document,probe,noBrowser:true});
+    assert.equal(result.length,1);
+    assert.equal(result[0].url,selected.url);
+    assert.equal(result[0].subServer,selected.label);
+    assert.equal(result[0].quality,selected.quality);
+    assert.equal(result[0].streamType,'hls');
+    assert.equal(result[0].headers.Range,undefined);
+    assert.equal(requests.at(-1)[1].headers.Range,'bytes=0-1023');
+    assert.deepEqual(requests.map(([url])=>url),[fluxUrl,blend.url,...(args===movie?[oregano.url]:[]),
+      'https://api.latestmovies.net/v1/play/chunk.ts']);
+  }
+});
+test('LatestMovies stops on the first usable result or access restriction',async()=>{
+  const document=currentFlux({streams:[juniper,blend,oregano],isTv:false});
+  for (const status of [401,403,429,200]) {
+    const probe=()=>({status,ok:status===200,headers:{get:k=>k==='cf-mitigated'?'challenge':null},text:async()=>mediaPlaylist});
+    const {requests,result}=await run('latestmovies',movie,{document,probe});
+    assert.deepEqual(requests.map(([url])=>url),[fluxUrl]);
+    assert.deepEqual(result,[]);
+  }
+  const good=await run('latestmovies',movie,{document,probe:()=>hlsReply(mediaPlaylist)});
+  assert.deepEqual(good.requests.map(([url])=>url),[fluxUrl,chunkUrl]);
+  assert.equal(good.result[0].subServer,'Juniper');
+});
+test('LatestMovies rejects unexpected hosts, arbitrary players and unverified startup files',async()=>{
+  const untrusted=[{...blend,label:'Other'},{...blend,type:'embed'},
+    {...blend,url:blend.url+'?tracking=extra'},{...blend,url:blend.url.replace('api.','other.')},
+    {...oregano,url:oregano.url.replace('/play/','/login/')}];
+  const invalid=await run('latestmovies',movie,{document:currentFlux({streams:untrusted,isTv:false})});
+  assert.deepEqual(invalid.requests,[]);
+  const document=currentFlux({streams:[blend],isTv:false});
+  for (const part of ['https://media.example.org/chunk.ts','chunk.ts']) {
+    const probe=(_,url)=>url===blend.url ? hlsReply(mediaPlaylist.replace('chunk.ts',part)) : segmentReply(416);
+    const {result}=await run('latestmovies',movie,{document,probe});
+    assert.deepEqual(result,[]);
+  }
+});
+for (const [id,page] of [['reels',reelsPage()],['bingeflix',bingePage()]]) {
+  test(id+' checks the lower HLS stream before switching qualities',async()=>{
+    for (const broken of [false,true]) {
+      const probe=(_,url)=>url===master ? hlsReply(hlsMaster) : url.endsWith('.m3u8') ?
+        hlsReply(stream.replace('clip.ts',url.endsWith('low.m3u8')?'low.ts':'high.ts')) :
+        broken && url.endsWith('/low.ts') ? segmentReply(410) : bingeSegment();
+      const {result}=await run(id,movie,{page,secondary,probe});
+      if (broken) {
+        assert.equal(result.length,1);
+        assert.ok(result[0].url.endsWith('high.m3u8'));
+        assert.equal(result[0].quality,'1080p');
+      } else {
+        assert.equal(result.length,2);
+        assert.equal(result[0].url,master);
+        assert.ok(result[1].url.endsWith('low.m3u8'));
+        assert.equal(result[1].quality,'480p');
+        assert.ok(result[1].subServer.endsWith(' Fixed'));
+      }
+      assert.equal(result.at(-1).isAdaptive,false);
+      assert.ok(result.every(x=>!x.headers.Range && !x.fixed));
+    }
+  });
+}
+test('a slow successful startup keeps the stream instead of spending the last milliseconds on a second quality',async()=>{
+  let now=0;
+  const probe=(_,url)=>{
+    if (url===master) return hlsReply(hlsMaster);
+    if (url.endsWith('high.m3u8')) return hlsReply(stream);
+    now=4920;
+    return bingeSegment();
+  };
+  const {result,requests}=await run('reels',movie,{page:reelsPage(),secondary,clock:{now:()=>now},probe});
+  assert.equal(result[0].url,'https://media.example.org/hls/high.m3u8');
+  assert.equal(result[0].isAdaptive,false);
+  assert.equal(requests.length,3);
+  assert.equal(result.length,1);
+});
+test('a stalled second quality keeps the verified first playlist playable', {timeout:3500},async()=>{
+  const probe=(_,url)=> url===master ? hlsReply(hlsMaster) :
+    url.endsWith('low.m3u8') ? new Promise(()=>{}) :
+    url.endsWith('high.m3u8') ? hlsReply(stream) : bingeSegment();
+  const {result}=await run('reels',movie,{page:reelsPage(),secondary,probe});
+  assert.deepEqual(result.map(s=>[s.url,s.isAdaptive]),[['https://media.example.org/hls/high.m3u8',false]]);
+});
+test('a late episode menu still has time to resolve and check its playlist',async()=>{
+  let now=0;
+  const calls=[];
+  const {result}=await run('reels',show,{clock:{now:()=>now},page:reelsPage('tv/42/2/9'),
+    onVisit:opts=>{calls.push(opts);now+=calls.length===1 ? 8000 : 7600;},
+    secondary:dashServer,probe:()=>hlsReply(dashMovie)});
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].timeoutMs>=7600 && calls[1].timeoutMs<=8200);
+  assert.ok(calls[1].extraDelayAfterLoadMs<=calls[1].timeoutMs);
+  assert.equal(result[0].url,episodeMpd);
+});

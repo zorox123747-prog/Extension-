@@ -5,6 +5,7 @@ const site = 'https://sweetfox.st';
 
 
 
+
 function locate({id,tv,s,e}) {
     // The share page serves metadata, but the player is a client-side route.
     return '/#watch/' + (tv ? 'tv/' : 'movie/') + id + '?s=' + (tv ? s : 1) + '&e=' + (tv ? e : 1);
@@ -36,7 +37,7 @@ async function fetchHlsPart(url,options,denied,hasBackup) {
   let timer;
   try {
     const request = fetch(url,options).then(response => {
-      if ([401,403,429].includes(response.status)) denied.add(origin);
+      if ([401,403,429].includes(response.status) || response.headers?.get('cf-mitigated')==='challenge') denied.add(origin);
       return response;
     });
     if (!hasBackup || typeof setTimeout !== 'function') return await request;
@@ -46,7 +47,7 @@ async function fetchHlsPart(url,options,denied,hasBackup) {
   finally { if (timer !== undefined) clearTimeout(timer); }
 }
 
-async function checkHls(url,text,headers,denied,checkStart) {
+async function checkHls(url,text,headers,denied,checkStart,until) {
   if (!/^#EXT-X-STREAM-INF:/m.test(text)) {
     if (!fullMediaPlaylist(text)) return null;
     if (checkStart && await checkStart(url,text,headers,denied) === 'bad') return null;
@@ -92,8 +93,8 @@ async function checkHls(url,text,headers,denied,checkStart) {
     if (!index) {
       // Offer a fixed rendition only after a successful segment request.
       // This lets the native player avoid a broken automatic quality switch.
-      if (startup === 'ready' && variant.height && variants.length > 1) {
-        const fixed = await checkStart.chooseFixed(variants,headers,denied);
+      if (startup === 'ready' && typeof chooseFixed === 'function' && variant.height && variants.length > 1) {
+        const fixed = await chooseFixed(variants,headers,denied,checkStart,until);
         // An adaptive player could start on the failed alternative. For a
         // muxed stream, pin the verified rendition instead of handing it the master.
         if (fixed === null) return {url:variant.url,quality:variant.height+'p'};
@@ -286,7 +287,7 @@ function dashVideo(text) {
   return {isAdaptive:count>1};
 }
 
-async function probe(item, ext, title, subtitles, denied) {
+async function probe(item, ext, title, subtitles, denied, until) {
   try {
     let url = item.url, selectedQuality, fixed, isAdaptive;
     const headers = safeHeaders(item.headers);
@@ -297,7 +298,10 @@ async function probe(item, ext, title, subtitles, denied) {
     const request = async opts => {
       if (denied.has(origin)) throw new Error('Origin unavailable');
       const response = await fetch(url,opts);
-      if ([401,403,429].includes(response.status)) denied.add(origin);
+      if ([401,403,429].includes(response.status) || response.headers?.get('cf-mitigated')==='challenge') {
+        denied.add(origin);
+        throw new Error('Origin unavailable');
+      }
       return response;
     };
     let res = await request(options);
@@ -319,10 +323,9 @@ async function probe(item, ext, title, subtitles, denied) {
         if (!/^#EXTM3U[\r\n]/.test(text) || !/^#(?:EXT-X-STREAM-INF|EXTINF):/m.test(text) ||
             !/^[^#\s]/m.test(text) || /^#EXT-X-I-FRAMES-ONLY/m.test(text)) return null;
         if (/^#EXT-X-(?:SESSION-)?KEY:.*KEYFORMAT="(?!identity")/mi.test(text)) return null;
-        const checkStart = item.subServer === 'Juniper' && typeof fluxStart === 'function' ? fluxStart :
-          typeof item.checkStart === 'function' ? item.checkStart :
+        const checkStart = typeof item.checkStart === 'function' ? item.checkStart :
           typeof wavesStart === 'function' ? wavesStart : null;
-        const selection = await checkHls(url,text,headers,denied,checkStart);
+        const selection = await checkHls(url,text,headers,denied,checkStart,until);
         if (!selection) return null;
         isAdaptive = selection.url === url && /^#EXT-X-STREAM-INF:/m.test(text);
         url = selection.url;
@@ -400,6 +403,20 @@ function playerSources(page) {
     if (isMediaLink(url)) list.push({url,mimeType:type && type[1],headers:{Referer:site+'/'}});
   }
   return list;
+}
+
+function streamChoices(streams) {
+  const out = new Map();
+  for (const stream of streams) {
+    const fixed = stream.fixed;
+    delete stream.fixed;
+    out.set(stream.url,stream);
+    if (fixed && !out.has(fixed.url)) {
+      out.set(fixed.url,Object.assign({},stream,{url:fixed.url,quality:fixed.height+'p',
+        subServer:stream.subServer+' Fixed',streamType:'hls',isAdaptive:false}));
+    }
+  }
+  return Array.from(out.values());
 }
 
 // Preserve fast alternate qualities, but never let a stalled mirror consume
@@ -537,34 +554,26 @@ async function getStreams(tmdbId, mediaType, season, episode, args) {
     const queue = Array.from(candidates.values()).slice(0,6);
     const labels = new Map(extra.map(row=>[playbackUrl(row.url),row]));
     // If all three early requests fail, do not discard the next playable
-    // candidate. Try at most two batches and never wait for the second
-    // when the first has already produced a usable result.
+    // candidate. Stop on the first successful batch.
     while (queue.length) {
       const budget = deadline - Date.now();
       if (budget < 200) break;
-      const batch = queue.splice(0,3);
+      // Flux mirrors share one host. Check in order and stop after success
+      // or an access error, instead of starting every request together.
+      if (declared && denied.size) break;
+      const batch = queue.splice(0,declared ? 1 : 3);
+      const timeout = queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget);
+      const until = Date.now()+timeout;
       const streams = await collectStreams(batch.map(async ({item,ext}) => {
-        const stream = await probe(item,ext,title,subtitles,denied);
+        const stream = await probe(item,ext,title,subtitles,denied,until);
         const label = labels.get(item.url);
         if (stream && label) {
           stream.subServer = label.subServer;
           if (stream.url === item.url && label.quality !== 'Auto') stream.quality = label.quality;
         }
         return stream;
-      }),queue.length ? Math.min(3200,Math.floor(budget/2)) : Math.min(5000,budget));
-      if (streams.length) {
-        const out = new Map();
-        for (const stream of streams) {
-          const fixed = stream.fixed;
-          delete stream.fixed;
-          out.set(stream.url,stream);
-          if (fixed && !out.has(fixed.url)) {
-            out.set(fixed.url,Object.assign({},stream,{url:fixed.url,quality:fixed.height+'p',
-              subServer:stream.subServer+' Fixed',streamType:'hls',isAdaptive:false}));
-          }
-        }
-        return Array.from(out.values());
-      }
+      }),timeout);
+      if (streams.length) return streamChoices(streams);
     }
     if (alternate && !denied.size && page.finalUrl === site+path) {
       return await alternateFallback(page,{id,tv,s,e,title,deadline});
