@@ -25,6 +25,12 @@ Most providers use Android’s background browser to load the selected page. The
 
 Yggdrasil 1.12.7 can show **Working** after an empty response. To verify playback, open a title you can access, pick the provider by name in the source list and check that video plays and seeking works. A different provider starting automatically does not confirm the selected one.
 
+### Version 0.3.5
+
+LatestMovies now uses the same Android client identifier for direct lookup, stream checks and playback. When an HLS quality fails, in-band captions no longer send the player back to the broken quality. The player keeps the master playlist for external audio and subtitles. The 7Reels and BingeFlix alternate players can now handle unencrypted fragmented MP4 playlists with same-origin initialization and media segments.
+
+Local movie and episode tests for all three providers used generated video, QuickJS, Yggdrasil’s stream parser and FFmpeg over HTTP. Each test switched away from a failed quality and decoded both segments. Live Juniper playback remains unverified after an HTTP 403 from the host.
+
 ### Version 0.3.4
 
 LatestMovies checks the declared initialization and media ranges for HLS playlists that share a single file. It rejects wrong offsets, truncated ranges, and startup responses the player cannot read. The check uses the same segment URLs as playback and leaves the player's requests free of probe headers.

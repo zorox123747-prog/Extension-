@@ -46,11 +46,14 @@ function readFluxDocument(page, url) {
 async function loadFluxPage(path,deadline) {
   if (!/^\/embed\/flux\?id=\d+&type=(?:movie|tv&s=\d+&e=\d+)$/.test(path)) return null;
   const url = site + path;
-  const response = await fetch(url,{method:'GET',redirect:'manual'});
+  // FetchBridge and the native player use different defaults. Identify our
+  // direct client consistently from the title request through playback.
+  const userAgent = 'Yggdrasil (Android)';
+  const response = await fetch(url,{method:'GET',redirect:'manual',headers:{'User-Agent':userAgent}});
   if (!response.ok || response.status !== 200 || response.url !== url) return null;
   const html = await response.text();
   if (typeof html !== 'string') return null;
-  const doc = readFluxDocument({html,finalUrl:url},url);
+  const doc = readFluxDocument({html,finalUrl:url,userAgent},url);
   if (!doc || doc.fluxRows) return doc;
   if (!/<(?:html|body)[\s>]/i.test(html) || typeof Browser === 'undefined') return null;
   const timeoutMs = Math.min(8500,deadline - Date.now() - 2500);
@@ -80,7 +83,17 @@ function fluxSources(page) {
   return rows;
 }
 
-function fluxByteRange(value,defaultOffset) {
+async function fluxStart(playlist,text,headers,denied,hasBackup) {
+  if (!playlist.startsWith('https://api.latestmovies.net/')) return 'unknown';
+  return checkStartupParts(playlist,text,headers,denied,hasBackup,false);
+}
+
+// Extensionless entries require verified startup media before listing.
+async function checkedFluxStart(playlist,text,headers,denied,hasBackup) {
+  return await fluxStart(playlist,text,headers,denied,hasBackup)==='ready' ? 'ready' : 'bad';
+}
+
+function startupByteRange(value,defaultOffset) {
   if (value == null) return null;
   const match = /^(\d+)(?:@(\d+))?$/.exec(value.trim());
   if (!match) return null;
@@ -92,9 +105,8 @@ function fluxByteRange(value,defaultOffset) {
 
 // Validate the initial media and initialization ranges at the same offsets
 // the player will request. A single shared file may need both checks.
-async function fluxStart(playlist, text, headers, denied, hasBackup) {
-  const origin = 'https://api.latestmovies.net';
-  if (!playlist.startsWith(origin+'/')) return 'unknown';
+async function checkStartupParts(playlist,text,headers,denied,hasBackup,requireMp4) {
+  const origin = playlist.slice(0,playlist.indexOf('/',8));
   const first = /^#EXTINF:[^\r\n]*[\r\n]+((?:#[^\r\n]*[\r\n]+)*)([^#\s][^\r\n]*)/m.exec(text);
   if (!first) return 'bad';
   const before = text.slice(0,first.index)+first[1];
@@ -104,29 +116,33 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
     mapCount++;
   }
   const mapUri = map && /(?:^|,)\s*URI="([^"]+)"/i.exec(map[1]);
-  if (map && !mapUri) return 'bad';
+  if ((map || requireMp4) && !mapUri) return 'bad';
   const mapRange = map && /(?:^|,)\s*BYTERANGE="([^"]*)"/i.exec(map[1]);
   if (map && /\bBYTERANGE\s*=/i.test(map[1]) && !mapRange) return 'bad';
   const mediaRange = /^#EXT-X-BYTERANGE:([^\r\n]*)/m.exec(before);
   const files = [[first[2].trim(),mediaRange?.[1]]];
-  if (mapUri) files.unshift([mapUri[1],mapRange?.[1],mapCount===1 ? 0 : undefined]);
+  if (mapUri) files.unshift([mapUri[1],mapRange?.[1],mapCount===1 ? 0 : undefined,true]);
 
   const checked = new Set();
   let status = 'ready';
-  for (const [uri,declaredRange,defaultOffset] of files) {
+  for (const [uri,declaredRange,defaultOffset,init] of files) {
     if (denied.has(origin)) return 'bad';
     const url = resolveMediaReference(playlist,uri);
     if (!url) return 'bad';
-    const range = fluxByteRange(declaredRange,defaultOffset);
+    const range = startupByteRange(declaredRange,defaultOffset);
     if (declaredRange!=null && !range) return 'bad';
     if (!url.startsWith(origin+'/')) {
+      if (requireMp4) return 'bad';
       status = 'unknown';
       continue;
     }
     const start = range?.offset ?? 0, end = range?.probeEnd ?? 1023;
     const rangeHeader = 'bytes='+start+'-'+end;
     const key = url+' '+rangeHeader+' '+(range?.end ?? '');
-    if (checked.has(key)) continue;
+    if (checked.has(key)) {
+      if (requireMp4) return 'bad';
+      continue;
+    }
     checked.add(key);
     const opts = {method:'GET',redirect:'manual',headers:Object.assign({},headers,{Range:rangeHeader})};
     const response = await fetchHlsPart(url,opts,denied,hasBackup);
@@ -136,6 +152,7 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
     const size = response.headers.get('content-length');
     if (size === '0' || /^(?:text\/|application\/(?:json|xml|xhtml\+xml))/.test(mime)) return 'bad';
 
+    if (requireMp4 && mime && !['application/octet-stream','application/mp4','video/mp4'].includes(mime)) return 'bad';
     const isTs = mime === 'video/mp2t' || /\.ts(?:\?|$)/i.test(url);
     const partial = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(response.headers.get('content-range') || '');
     if (response.status===206) {
@@ -147,7 +164,8 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
       if (size!=null && Number(size)!==to-from+1) return 'bad';
     }
     const fullSize = response.status===206 ? partial[3] : size;
-    if (isTs && fullSize!=null && Number(fullSize)<188) return 'bad';
+    const partSize = range ? range.end-start+1 : fullSize;
+    if (partSize!=null && Number(partSize)<(isTs ? 188 : 8)) return 'bad';
 
     // The host exposes video/* headers only. For other binary responses,
     // use the available prefix to reject error pages and invalid TS data.
@@ -155,15 +173,15 @@ async function fluxStart(playlist, text, headers, denied, hasBackup) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.length<8 || (isTs && bytes.length<188)) return 'bad';
     if (isTs && (bytes[0]!==0x47 || (bytes.length>188 && bytes[188]!==0x47))) return 'bad';
+    if (requireMp4) {
+      // A media fragment and its initialization file are not interchangeable.
+      const box = String.fromCharCode.apply(null,bytes.subarray(4,8));
+      if (!(init ? /^(?:ftyp|moov)$/ : /^(?:styp|moof|sidx|emsg|prft)$/).test(box)) return 'bad';
+    }
     const prefix = String.fromCharCode.apply(null,bytes.subarray(0,128)).trim();
     if (/^(?:<|[\[{]|#EXTM3U|access denied|forbidden|not found)/i.test(prefix)) return 'bad';
   }
   return status;
-}
-
-// Extensionless entries require verified startup media before listing.
-async function checkedFluxStart(playlist,text,headers,denied,hasBackup) {
-  return await fluxStart(playlist,text,headers,denied,hasBackup)==='ready' ? 'ready' : 'bad';
 }
 
 // Pin the verified rendition when an alternative fails or time is short. Offer
@@ -288,8 +306,11 @@ async function checkHls(url,text,headers,denied,checkStart,until) {
         if (startup === 'bad') continue;
       }
     } catch (_) { continue; }
-    // An isolated video rendition would lose the separate audio or subtitles.
-    if (/^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    // Keep separate audio/video and subtitle tracks on the master. In-band
+    // captions travel with the video and don't need a broken master.
+    const groups = text.match(/^#EXT-X-MEDIA:.*$/gmi) || [];
+    if (groups.some(line=>!/(?:^#EXT-X-MEDIA:|,)\s*TYPE=CLOSED-CAPTIONS(?:,|$)/i.test(line)) ||
+        /^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
     if (!index) {
       // Offer a fixed rendition only after a successful segment request.
       // This lets the native player avoid a broken automatic quality switch.

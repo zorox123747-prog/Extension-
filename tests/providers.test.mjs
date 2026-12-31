@@ -1260,7 +1260,7 @@ test('LatestMovies seeks to the declared byte range and rejects the wrong respon
   }
 });
 
-test('LatestMovies returns a playable single-file fragmented MP4 playlist',async t=>{
+test('LatestMovies, 7Reels and BingeFlix return a playable single-file fragmented MP4 playlist',async t=>{
   if (spawnSync('ffmpeg',['-version']).error?.code==='ENOENT') return t.skip('ffmpeg unavailable');
   const cwd=mkdtempSync(join(tmpdir(),'latestmovies-hls-'));
   t.after(()=>rmSync(cwd,{force:true,recursive:true}));
@@ -1273,8 +1273,7 @@ test('LatestMovies returns a playable single-file fragmented MP4 playlist',async
   const media=readFileSync(join(cwd,'movie.m4s'));
   const offset=Number(/#EXT-X-BYTERANGE:\d+@(\d+)/.exec(manifest)[1]);
   const response=(opts,url)=>{
-    if (url===blend.url) return hlsReply(manifest);
-    assert.equal(new URL(url).pathname,'/v1/play/movie.m4s');
+    if (url===blend.url || url===master) return hlsReply(manifest);
     const [,from,to]=/^bytes=(\d+)-(\d+)$/.exec(opts.headers.Range).map(Number);
     const bytes=media.subarray(from,to+1);
     const values={'content-type':'application/octet-stream',
@@ -1282,13 +1281,79 @@ test('LatestMovies returns a playable single-file fragmented MP4 playlist',async
     return {ok:true,status:206,headers:{get:k=>values[k]||null},
       arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
   };
-  const {requests,result}=await run('latestmovies',movie,
-    {document:currentFlux({streams:[blend],isTv:false}),probe:response});
-  assert.equal(result[0].url,blend.url);
-  assert.equal(result[0].format,'m3u8');
-  assert.equal(result[0].headers.Range,undefined);
-  assert.deepEqual(requests.slice(1).map(([,o])=>o.headers.Range),['bytes=0-'+(offset-1),
-    'bytes='+offset+'-'+(offset+1023)]);
+  for (const args of [movie,show]) {
+    const part=args===movie ? 'movie/42' : 'tv/42/2/9';
+    for (const [id,url,options] of [
+      ['latestmovies',blend.url,{document:currentFlux({streams:[blend],isTv:args===show})}],
+      ['reels',master,{page:reelsPage(part),secondary}],
+      ['bingeflix',master,{page:bingePage(part),secondary}]
+    ]) {
+      const {requests,result}=await run(id,args,{...options,probe:response});
+      assert.equal(result.length,1,id);
+      assert.equal(result[0].url,url);
+      assert.equal(result[0].format,'m3u8');
+      assert.equal(result[0].headers.Range,undefined);
+      const file=new URL('movie.m4s',url).href;
+      assert.deepEqual(requests.slice(1).map(([u,o])=>[u,o.headers.Range]),
+        [[file,'bytes=0-'+(offset-1)],[file,'bytes='+offset+'-'+(offset+1023)]]);
+    }
+  }
   const decoded=ffmpeg('-i','movie.m3u8','-map','0:v:0','-an','-f','framemd5','-').toString().split('\n');
   assert.equal(decoded.filter(x=>x.startsWith('0,')).length,24);
+});
+
+test('LatestMovies uses the same client for direct discovery, variant checks and playback',async()=>{
+  for (const args of [movie,show]) {
+    let client;
+    const document=(url,options)=>{
+      client=options.headers?.['User-Agent'];
+      return currentFlux({streams:[juniper],isTv:args===show})(url);
+    };
+    const {requests,result}=await run('latestmovies',args,{document,rawSegments:true,
+      probe:(_,url)=>url===fluxUrl ? hlsReply(hlsMaster) : url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist)});
+    assert.match(client,/^Yggdrasil\b/);
+    assert.equal(requests.length,5);
+    assert.equal(result.length,2);
+    for (const [,opts] of requests) assert.equal(opts.headers['User-Agent'],client);
+    for (const stream of result) assert.deepEqual(stream.headers,{'User-Agent':client,Referer:'https://latestmovies.net/'});
+  }
+});
+
+test('Juniper stays on the working quality with in-band captions but keeps external tracks',async()=>{
+  for (const [tag,pinned] of [
+    ['TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="English",INSTREAM-ID="CC1"',true],
+    ['TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",URI="subs.m3u8"',false],
+    ['TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="sound.m3u8"',false]
+  ]) {
+    const manifest=hlsMaster.replace('#EXTM3U','#EXTM3U\n#EXT-X-MEDIA:'+tag)
+      .replaceAll('BANDWIDTH=',(pinned?'CLOSED-CAPTIONS="cc",':'')+'BANDWIDTH=');
+    const {result}=await fluxPlayback((_,url)=>url===fluxUrl ? hlsReply(manifest) :
+      url.endsWith('high.m3u8') ? {status:410,ok:false} : url===chunkUrl ? segmentReply() : hlsReply(mediaPlaylist));
+    assert.equal(result[0].url,pinned ? new URL('low.m3u8',fluxUrl).href : fluxUrl);
+    assert.equal(result[0].isAdaptive,!pinned);
+  }
+});
+
+test('Alternate fMP4 requires same-origin, unencrypted initialization and media fragments',async()=>{
+  const manifest=stream.replace('#EXTINF','#EXT-X-MAP:URI="init.mp4"\n#EXTINF').replace('clip.ts','clip.m4s');
+  for (const failure of [null,'key','external','wrong init','wrong media','denied','missing','shared']) {
+    let text=manifest;
+    if (failure==='key') text=text.replace('#EXTINF','#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF');
+    if (failure==='external') text=text.replace('init.mp4','https://cdn.example.org/init.mp4');
+    if (failure==='shared') text=text.replace('clip.m4s','init.mp4');
+    const probe=(_,url)=>{
+      if (url===master) return hlsReply(text);
+      const init=url.endsWith('init.mp4');
+      if (failure==='denied') return {status:403,ok:false};
+      if (failure==='missing' && !init) return {status:404,ok:false};
+      const box=init ? (failure==='wrong init' ? 'moof':'ftyp') : (failure==='wrong media' ? 'ftyp':'moof');
+      const bytes=Buffer.from('\0\0\0\x10'+box+'12345678','binary');
+      return {status:200,ok:true,headers:{get:k=>k==='content-type'?'application/octet-stream':null},
+        arrayBuffer:async()=>Uint8Array.from(bytes).buffer};
+    };
+    const {result,requests}=await run('reels',movie,{page:reelsPage(),secondary,probe});
+    assert.equal(result.length,failure ? 0 : 1,failure);
+    if (failure==='external' || failure==='key') assert.equal(requests.length,1);
+    if (failure==='denied') assert.equal(requests.length,2);
+  }
 });

@@ -142,8 +142,11 @@ async function checkHls(url,text,headers,denied,checkStart,until) {
         if (startup === 'bad') continue;
       }
     } catch (_) { continue; }
-    // An isolated video rendition would lose the separate audio or subtitles.
-    if (/^#EXT-X-MEDIA:|^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
+    // Keep separate audio/video and subtitle tracks on the master. In-band
+    // captions travel with the video and don't need a broken master.
+    const groups = text.match(/^#EXT-X-MEDIA:.*$/gmi) || [];
+    if (groups.some(line=>!/(?:^#EXT-X-MEDIA:|,)\s*TYPE=CLOSED-CAPTIONS(?:,|$)/i.test(line)) ||
+        /^#EXT-X-STREAM-INF:.*\b(?:AUDIO|SUBTITLES|VIDEO)=/mi.test(text)) return {url};
     if (!index) {
       // Offer a fixed rendition only after a successful segment request.
       // This lets the native player avoid a broken automatic quality switch.

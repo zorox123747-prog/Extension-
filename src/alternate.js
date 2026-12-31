@@ -84,7 +84,11 @@ async function alternateFallback(page,{id,tv,s,e,title,deadline}) {
 // alone can also describe an error page. Check the first three packet headers
 // on the same origin, keeping the byte range out of the playback headers.
 async function alternateStart(playlist,text,headers,denied,hasBackup) {
-  if (/^#EXT-X-(?:MAP|BYTERANGE|KEY):/m.test(text)) return 'bad';
+  if (/^#EXT-X-KEY:/m.test(text)) return 'bad';
+  if (/^#EXT-X-MAP:/m.test(text)) {
+    return checkStartupParts(playlist,text,headers,denied,hasBackup,true);
+  }
+  if (/^#EXT-X-BYTERANGE:/m.test(text)) return 'bad';
   const first = /^#EXTINF:[^\r\n]*[\r\n]+(?:#[^\r\n]*[\r\n]+)*([^#\s][^\r\n]*)/m.exec(text);
   if (!first) return 'bad';
   const url = resolveMediaReference(playlist,first[1].trim());
