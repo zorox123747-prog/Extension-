@@ -1,133 +1,20 @@
 {
-  "name": "Yggdrasil · Experimental providers",
+  "name": "Yggdrasil · Playback Test",
   "author": "0kaarun",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "scrapers": [
     {
-      "id": "waves",
-      "name": "1Waves",
-      "version": "0.3.6",
-      "filename": "providers/waves.js",
+      "id": "latestmovies_retry",
+      "name": "LatestMovies Test",
+      "version": "0.3.7",
+      "filename": "providers/latestmovies_retry.js",
       "enabled": false,
       "hasSettings": false,
       "supportedTypes": [
         "movie",
         "tv"
       ],
-      "description": "Switch on to test · www.1waves.gd · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "aether",
-      "name": "Aether",
-      "version": "0.3.6",
-      "filename": "providers/aether.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie"
-      ],
-      "description": "Switch on to test · aether.st · Movies. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "sweetfox",
-      "name": "SweetFox",
-      "version": "0.3.6",
-      "filename": "providers/sweetfox.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie",
-        "tv"
-      ],
-      "description": "Switch on to test · sweetfox.st · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "reels",
-      "name": "7Reels",
-      "version": "0.3.6",
-      "filename": "providers/reels.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie",
-        "tv"
-      ],
-      "description": "Switch on to test · 7reels.cc · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "apexmovies",
-      "name": "ApexMovies",
-      "version": "0.3.6",
-      "filename": "providers/apexmovies.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie"
-      ],
-      "description": "Switch on to test · apexmovies.net · Movies. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "bingeflix",
-      "name": "BingeFlix",
-      "version": "0.3.6",
-      "filename": "providers/bingeflix.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie",
-        "tv"
-      ],
-      "description": "Switch on to test · bingeflix.tv · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "cinejoy",
-      "name": "CineJoy",
-      "version": "0.3.6",
-      "filename": "providers/cinejoy.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie",
-        "tv"
-      ],
-      "description": "Switch on to test · cinejoy.pk · Movies and TV episodes. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "cinewave",
-      "name": "CineWave",
-      "version": "0.3.6",
-      "filename": "providers/cinewave.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie"
-      ],
-      "description": "Switch on to test · watch.cinewave.qzz.io · Movies. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "koddo",
-      "name": "Koddo",
-      "version": "0.3.6",
-      "filename": "providers/koddo.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie"
-      ],
-      "description": "Switch on to test · koddo.to · Movies. Uses the app’s background browser. Playback unverified."
-    },
-    {
-      "id": "latestmovies",
-      "name": "LatestMovies",
-      "version": "0.3.6",
-      "filename": "providers/latestmovies.js",
-      "enabled": false,
-      "hasSettings": false,
-      "supportedTypes": [
-        "movie",
-        "tv"
-      ],
-      "description": "Switch on to test · latestmovies.net · Movies and TV episodes. Reads the player document directly. Playback unverified."
+      "description": "Optional server selection test. Turn off regular LatestMovies while testing. Playback depends on availability."
     }
   ]
 }
